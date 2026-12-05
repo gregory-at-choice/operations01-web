@@ -165,7 +165,7 @@ iMessage, WhatsApp, confirmations envoyées au relais v25) qui l'applique puis c
 affiche le dossier choisi avec ⏳ en attendant, ✓ une fois appliqué, ou l'erreur. Les décisions sont
 oubliées après 30 jours.
 
-## Rapprochement bancaire (Finances → Rapprochement) (v168, banque v10)
+## Rapprochement bancaire (Finances → Rapprochement) (v168–v169, banque v10)
 
 L'onglet confronte **toutes les pièces** (Drive et mails) à **toutes les opérations** des relevés lus.
 Il s'appuie sur la lecture vérifiée de chaque justificatif (`choice-qualifications.json`, voir
@@ -192,6 +192,11 @@ est fait dans le navigateur par `rapprochement.js`. **Rien n'est écrit sans un 
   société et l'associé y sont proposés comme remboursement ou apport en compte courant.
 - **Opérations sans pièce** et **Autres pièces** (en attente du prochain relevé, antérieures aux
   relevés, au nom d'un tiers, illisibles…).
+
+**Périmètre (v169).** Le rapprochement porte sur la période des relevés lus. Une pièce datée d'avant le
+premier relevé et restée sans paiement est « hors périmètre » : elle ne compte dans aucune pastille et
+se retrouve à part, en bas des onglets Doublons (replié) et Autres pièces. Les copies de la période
+sont listées et rangées d'abord ; celles d'avant ont leur propre bouton.
 
 Les décisions (liens refusés, doublons confirmés ou écartés, rangements) sont dans
 `state.rapDecisions`, synchronisées entre appareils. Les demandes de rangement sont écrites dans

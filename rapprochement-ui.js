@@ -97,10 +97,24 @@ const rapCertains = (R) => rapUnites(R, "certain").filter((u) => !u.remplace);
 const rapLiens = (R) => (R.res.liens || []).filter((l) => R.O[l.opId]);
 // Dépenses saisies à la main qui font double emploi avec une opération du relevé.
 const rapDoubles = (R) => (R.res.ecrituresDoubles || []).filter((d) => R.O[d.opId] && state.invoices.some((v) => v.id === d.ecriture && !v.bankOpId));
-// Copies à ranger : on retire celles dont le rangement est déjà demandé.
+// Périmètre : le rapprochement porte sur la période des relevés lus. Une pièce datée d'avant le premier relevé est
+// « hors périmètre » : elle reste consultable, à part, mais ne compte plus dans les pastilles ni dans les totaux.
+const rapDebut = (R) => (R.res.couverture && R.res.couverture.du) || "";
+const rapAvant = (R, date) => { const d = rapDebut(R); return !!(d && date && date < d); };
+// Copies à ranger : on retire celles dont le rangement est déjà demandé. Les pièces de la période d'abord.
 function rapDoublons(R) {
   const dec = rapDec();
-  return R.res.doublons.map((g) => Object.assign({}, g, { autres: g.autres.filter((id) => dec["rg:" + id] !== "doublon" && R.F[id]) })).filter((g) => g.autres.length && R.F[g.garder]);
+  return R.res.doublons.map((g) => { const date = (R.P[g.garder] || {}).date || ""; return Object.assign({}, g, { autres: g.autres.filter((id) => dec["rg:" + id] !== "doublon" && R.F[id]), date, avant: rapAvant(R, date) }); })
+    .filter((g) => g.autres.length && R.F[g.garder]).sort((a, b) => a.avant - b.avant || String(b.date).localeCompare(String(a.date)));
+}
+// Doutes (deux pièces qui se ressemblent) : i est leur rang dans le calcul, que les boutons rappellent.
+function rapDoutes(R) {
+  return (R.res.doutes || []).map((g, i) => { const date = (R.U[g.unites[0]] || {}).date || ""; return { g, i, date, avant: rapAvant(R, date) }; }).sort((a, b) => a.avant - b.avant || String(b.date).localeCompare(String(a.date)));
+}
+// Pièces de l'onglet « Autres » : celles de la période, et celles d'avant.
+function rapAutres(R, avant) {
+  const statuts = RAP_AUTRES.map((x) => x[0]);
+  return R.res.unites.filter((u) => statuts.indexOf(u.statut) > -1 && (u.statut === "anterieur" || rapAvant(R, u.date)) === avant);
 }
 function rapOpsSansPiece(R) {
   return R.res.opsSansPiece.map((id) => R.O[id]).filter((op) => { if (!op) return false; const st = txStateOf(op); return st === "aimporter" || st === "ajustifier"; })
@@ -266,8 +280,13 @@ function rapFichier(R, id, garde) {
   return `<div class="rap-file"><span class="tx-badge ${garde ? "ok" : "warn"}">${garde ? "À garder" : "Copie"}</span> <a href="${esc(f.url || "#")}" target="_blank" rel="noopener">${esc(f.nom || id)}</a><span class="tx-sub"> · ${esc(f.dossier || "")}</span></div>`;
 }
 function rapSectionDoublons(R) {
-  const gs = rapDoublons(R), doutes = R.res.doutes || [], ranges = rapRanges(), dbl = rapDoubles(R);
-  const nb = gs.reduce((a, g) => a + g.autres.length, 0);
+  const gs = rapDoublons(R), doutes = rapDoutes(R), ranges = rapRanges(), dbl = rapDoubles(R);
+  const nbDe = (l) => l.reduce((a, g) => a + g.autres.length, 0), fichiers = (n) => n + " fichier" + (n > 1 ? "s" : "");
+  const carteDoute = ({ g, i }) => `<div class="card rap-prop">${g.unites.map((id) => { const u = R.U[id]; return u ? `<div class="inline rap-click" data-rap-open="${esc(id)}"><div class="grow">${rapPieceCell(R, u)}</div><div class="tx-amount">${rapTotalCell(u)}<div class="tx-sub">${esc(fmtDate(u.date))}${(R.P[u.principal] || {}).heure ? " · " + esc(R.P[u.principal].heure) : ""}</div></div></div>` : ""; }).join("")}
+      <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><span class="tx-sub grow">${esc(g.raison || "")}</span><button class="btn small" data-rap-doute-oui="${i}">${g.type === "achat" ? "C'est le même achat" : "C'est la même pièce"}</button><button class="btn ghost small" data-rap-doute-non="${i}">${g.type === "achat" ? "Ce sont deux achats" : "Ce sont des pièces distinctes"}</button></div></div>`;
+  const carteCopies = (g) => { const i = gs.indexOf(g); return `<div class="card rap-prop">${rapFichier(R, g.garder, true)}${g.autres.map((id) => rapFichier(R, id, false)).join("")}
+      <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><span class="tx-sub grow">${esc(g.raison || "")}</span><button class="btn ghost small" data-rap-comparer="${esc(g.garder)}|${esc(g.autres[0])}">Comparer</button><button class="btn ghost small" data-rap-pasdoublon="${i}">Ce ne sont pas des doublons</button><button class="btn small" data-rap-ranger="${i}">Ranger ${g.autres.length > 1 ? "les " + g.autres.length + " copies" : "la copie"}</button></div></div>`; };
+  const iciD = doutes.filter((x) => !x.avant), avantD = doutes.filter((x) => x.avant), iciG = gs.filter((g) => !g.avant), avantG = gs.filter((g) => g.avant);
   let h = "";
   if (dbl.length) {
     const surs = dbl.filter((d) => d.sur), tot = dbl.filter((d) => d.importee).reduce((a, d) => a + Math.abs(R.O[d.opId].montant), 0), L = rapLimite("doubles", dbl, 40);
@@ -281,19 +300,27 @@ function rapSectionDoublons(R) {
       }).join("")}</tbody></table>${L.plus}</div>`;
   }
   if (rapEnvoi === "erreur") h += `<div class="card rap-alerte">Le rangement n'a pas pu être transmis au Drive. Vérifie la connexion, puis <button class="btn ghost small" data-rap-renvoyer>réessaie</button>.</div>`;
-  if (doutes.length) {
-    h += `<div class="section-h">À confirmer <span class="pm-tag">${doutes.length}</span></div><div class="muted rap-note">Ces pièces se ressemblent sans rien pour trancher : même émetteur, même jour et même montant sans numéro ni heure commune, ou deux pièces pour une seule opération sur les comptes. Tant que tu n'as pas répondu, elles restent comptées séparément.</div>`;
-    h += doutes.map((g, i) => `<div class="card rap-prop">${g.unites.map((id) => { const u = R.U[id]; return u ? `<div class="inline rap-click" data-rap-open="${esc(id)}"><div class="grow">${rapPieceCell(R, u)}</div><div class="tx-amount">${rapTotalCell(u)}<div class="tx-sub">${esc(fmtDate(u.date))}${(R.P[u.principal] || {}).heure ? " · " + esc(R.P[u.principal].heure) : ""}</div></div></div>` : ""; }).join("")}
-      <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><span class="tx-sub grow">${esc(g.raison || "")}</span><button class="btn small" data-rap-doute-oui="${i}">${g.type === "achat" ? "C'est le même achat" : "C'est la même pièce"}</button><button class="btn ghost small" data-rap-doute-non="${i}">${g.type === "achat" ? "Ce sont deux achats" : "Ce sont des pièces distinctes"}</button></div></div>`).join("");
+  if (iciD.length) {
+    h += `<div class="section-h">À confirmer <span class="pm-tag">${iciD.length}</span></div><div class="muted rap-note">Ces pièces se ressemblent sans rien pour trancher : même émetteur, même jour et même montant sans numéro ni heure commune, ou deux pièces pour une seule opération sur les comptes. Tant que tu n'as pas répondu, elles restent comptées séparément.</div>`;
+    h += iciD.map(carteDoute).join("");
   }
-  if (gs.length) {
-    const L = rapLimite("doublons", gs, 60);
-    h += `<div class="section-h">Copies d'une même pièce <span class="pm-tag">${gs.length}</span></div>
-      <div class="rap-bar"><span class="grow muted">La même pièce existe en plusieurs exemplaires. Les copies sont déplacées dans « Justificatifs / Doublons » par le script (dans l'heure) : rien n'est supprimé, et tu peux les remettre en place.</span><button class="btn small" data-rap-ranger-tout>Tout ranger (${nb} fichier${nb > 1 ? "s" : ""})</button></div>`;
-    h += L.rows.map((g, i) => `<div class="card rap-prop">${rapFichier(R, g.garder, true)}${g.autres.map((id) => rapFichier(R, id, false)).join("")}
-      <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><span class="tx-sub grow">${esc(g.raison || "")}</span><button class="btn ghost small" data-rap-comparer="${esc(g.garder)}|${esc(g.autres[0])}">Comparer</button><button class="btn ghost small" data-rap-pasdoublon="${i}">Ce ne sont pas des doublons</button><button class="btn small" data-rap-ranger="${i}">Ranger ${g.autres.length > 1 ? "les " + g.autres.length + " copies" : "la copie"}</button></div></div>`).join("") + L.plus;
+  if (iciG.length) {
+    const L = rapLimite("doublons", iciG, 60);
+    h += `<div class="section-h">Copies d'une même pièce <span class="pm-tag">${iciG.length}</span></div>
+      <div class="rap-bar"><span class="grow muted">La même pièce existe en plusieurs exemplaires. Les copies sont déplacées dans « Justificatifs / Doublons » par le script (dans l'heure) : rien n'est supprimé, et tu peux les remettre en place.</span><button class="btn small" data-rap-ranger-tout="ici">Tout ranger (${fichiers(nbDe(iciG))})</button></div>`;
+    h += L.rows.map(carteCopies).join("") + L.plus;
   }
-  if (!gs.length && !doutes.length && !dbl.length) h += rapVide("Aucun doublon à traiter.");
+  if (!iciG.length && !iciD.length && !dbl.length) h += rapVide("Aucun doublon à traiter sur la période des relevés.");
+  // Avant le premier relevé : hors périmètre, replié tant qu'on ne le demande pas.
+  if (avantG.length || avantD.length) {
+    const debut = esc(fmtDate(rapDebut(R)));
+    h += `<div class="section-h">Avant le ${debut} <span class="tx-sub">hors périmètre</span></div>`;
+    if (!rapTout.avant) h += `<div class="card"><div class="rap-bar" style="margin:0"><span class="grow muted">${avantG.length ? fichiers(nbDe(avantG)) + " en double" : ""}${avantG.length && avantD.length ? " et " : ""}${avantD.length ? avantD.length + " cas à trancher" : ""} sur des pièces d'avant le premier relevé lu. Rien ne presse : ils ne comptent pas dans le rapprochement.</span><button class="btn ghost small" data-rap-tout="avant">Afficher</button></div></div>`;
+    else {
+      h += avantD.map(carteDoute).join("");
+      if (avantG.length) { const L = rapLimite("doublons-avant", avantG, 40); h += `<div class="rap-bar"><span class="grow muted">Copies de pièces d'avant le ${debut}.</span><button class="btn small" data-rap-ranger-tout="avant">Tout ranger (${fichiers(nbDe(avantG))})</button></div>` + L.rows.map(carteCopies).join("") + L.plus; }
+    }
+  }
   if (ranges.length) {
     const L2 = rapLimite("ranges", ranges, 12);
     h += `<div class="section-h">Rangés <span class="pm-tag">${ranges.length}</span>${rapEnvoi === "envoi" ? ' <span class="tx-sub">envoi…</span>' : ""}</div><div class="card tx-card"><table class="rap-table"><tbody>${L2.rows.map((x) => `<tr><td>${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.nom || x.id)}</a>` : esc(x.nom || x.id)}<div class="tx-sub">${x.erreur ? "Déplacement impossible : " + esc(x.erreur) : x.demande === "remettre" ? "Remise en place demandée" : x.fait ? "Rangé dans « " + (x.vers === "ecarte" ? "Écartés" : "Doublons") + " »" + (x.le ? " le " + esc(fmtDate(String(x.le).slice(0, 10))) : "") : "Rangement demandé : fait au prochain passage du script (dans l'heure)"}</div></td>
@@ -330,13 +357,17 @@ function rapSectionSansPiece(R) {
     <div class="card tx-card"><table class="rap-table"><thead><tr><th>Date</th><th>Opération</th><th class="num">Montant</th><th></th></tr></thead><tbody>${L.rows.map((op) => `<tr><td class="tx-date">${esc(fmtDate(op.date))}</td><td class="rap-main"><div class="tx-label">${esc(bankOpLabel(op))}</div><div class="tx-sub">${esc(rapCompte(op))} · ${esc((op.detail || op.nature || "").slice(0, 80))}</div></td><td class="tx-amount neg">${euros(op.montant)}</td><td class="rap-act"><button class="btn ghost small" data-rap-voir-op="${esc(op.id)}">Ouvrir</button></td></tr>`).join("")}</tbody></table>${L.plus}</div>`;
 }
 function rapSectionAutres(R) {
-  const blocs = RAP_AUTRES.map(([st, titre, note]) => {
-    const us = rapUnites(R, st); if (!us.length) return "";
-    const L = rapLimite("a-" + st, us, 12);
-    return `<div class="section-h">${titre} <span class="pm-tag">${us.length}</span></div><div class="muted rap-note">${note}</div><div class="card tx-card"><table class="rap-table"><tbody>${L.rows.map((u) => `<tr class="tx-row ${rapOpen === u.id ? "open" : ""}" data-rap-open="${esc(u.id)}"><td class="tx-date">${esc(u.date ? fmtDate(u.date) : "—")}</td><td class="rap-main">${rapPieceCell(R, u)}${st === "tiers" || st === "introuvable" ? `<div class="tx-sub">${esc(u.raison || "")}</div>` : ""}</td><td class="tx-amount">${rapTotalCell(u)}</td>
-      <td class="rap-act">${st === "ecarte" ? `<button class="btn ghost small" data-rap-retablir="${esc(u.id)}">Rétablir</button>` : ""}</td></tr>`).join("")}</tbody></table>${L.plus}</div>`;
-  }).join("");
-  return blocs || rapVide("Rien d'autre à signaler.");
+  const ici = rapAutres(R, false), avant = rapAutres(R, true).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const bloc = (cle, titre, note, us, compte) => {
+    if (!us.length) return "";
+    const L = rapLimite(cle, us, 12);
+    return `<div class="section-h">${titre} ${compte ? `<span class="pm-tag">${us.length}</span>` : `<span class="tx-sub">${us.length} pièce${us.length > 1 ? "s" : ""} · hors périmètre</span>`}</div><div class="muted rap-note">${note}</div><div class="card tx-card"><table class="rap-table"><tbody>${L.rows.map((u) => `<tr class="tx-row ${rapOpen === u.id ? "open" : ""}" data-rap-open="${esc(u.id)}"><td class="tx-date">${esc(u.date ? fmtDate(u.date) : "—")}</td><td class="rap-main">${rapPieceCell(R, u)}${u.statut === "tiers" || u.statut === "introuvable" ? `<div class="tx-sub">${esc(u.raison || "")}</div>` : ""}</td><td class="tx-amount">${rapTotalCell(u)}</td>
+      <td class="rap-act">${u.statut === "ecarte" ? `<button class="btn ghost small" data-rap-retablir="${esc(u.id)}">Rétablir</button>` : ""}</td></tr>`).join("")}</tbody></table>${L.plus}</div>`;
+  };
+  const tri = (l) => l.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const blocs = RAP_AUTRES.map(([st, titre, note]) => bloc("a-" + st, titre, note, tri(ici.filter((u) => u.statut === st)), true)).join("");
+  const bas = bloc("a-avant", "Avant le " + esc(fmtDate(rapDebut(R))), "Pièces datées d'avant le premier relevé lu : elles ne sont ni rapprochées ni comptées. Celles qui ont été payées depuis figurent, elles, dans les rapprochements.", avant, false);
+  return (blocs + bas) || rapVide("Rien d'autre à signaler.");
 }
 
 function rapDrawerHtml(R) {
@@ -370,8 +401,8 @@ function financeRapprochement() {
   if (!R) return `<div class="card"><div style="font-weight:600">La lecture des justificatifs n'est pas encore arrivée</div><div class="muted" style="font-size:13px;margin-top:4px">Le rapprochement s'appuie sur la lecture vérifiée de chaque pièce (émetteur, date, montant, devise, carte). Le script « Operations01 banque » la recopie depuis le Drive à son prochain passage, dans l'heure. En attendant, l'onglet Transactions fonctionne comme avant.</div><div style="margin-top:10px"><button class="btn ghost small" data-banque-refresh ${banqueLoading ? "disabled" : ""}>${icon("refresh")} Actualiser</button></div></div>`;
   if (R.erreur || !R.res) return `<div class="card"><div style="font-weight:600">Le rapprochement n'a pas pu être calculé</div><div class="muted" style="font-size:13px;margin-top:4px">${esc(R.erreur || "erreur inconnue")}</div></div>`;
   const res = R.res, n = res.nombres || {};
-  const nbCertains = rapCertains(R).length, nbDoublons = rapDoublons(R).length + (res.doutes || []).length + rapDoubles(R).length, nbPerso = (n.cca || 0) + rapVirementsAssocie(R).length, nbSans = rapOpsSansPiece(R).length;
-  const nbAutres = RAP_AUTRES.reduce((a, x) => a + (n[x[0]] || 0), 0);
+  const nbCertains = rapCertains(R).length, nbDoublons = rapDoublons(R).filter((g) => !g.avant).length + rapDoutes(R).filter((x) => !x.avant).length + rapDoubles(R).length, nbPerso = (n.cca || 0) + rapVirementsAssocie(R).length, nbSans = rapOpsSansPiece(R).length;
+  const nbAutres = rapAutres(R, false).length;
   const tabs = [["valider", "À valider", nbCertains], ["confirmer", "À confirmer", (n.propose || 0) + rapLiens(R).length], ["doublons", "Doublons", nbDoublons], ["perso", "Payées personnellement", nbPerso], ["sanspiece", "Opérations sans pièce", nbSans], ["autres", "Autres pièces", nbAutres]]
     .map(([id, lbl, k]) => `<button class="chip ${rapTab === id ? "active" : ""}" data-rap-tab="${id}">${lbl} <span class="pm-tag">${k}</span></button>`).join("");
   const q = banqueStore.qualifs, lues = (f) => q[f.fileId] || (f.mail && f.mail.corps && q["mail:" + f.mail.mail]);
@@ -430,10 +461,10 @@ function wireRapprochement(c) {
   on("[data-rap-doute-non]", (b) => { const g = (R.res.doutes || [])[+b.dataset.rapDouteNon]; if (!g) return; g.paires.forEach((k) => (rapDec()["nd:" + k] = 1)); save(); render(); });
   const gs = rapDoublons(R);
   on("[data-rap-ranger]", (b) => { const g = gs[+b.dataset.rapRanger]; if (!g) return; g.autres.forEach((id) => (rapDec()["rg:" + id] = "doublon")); save(); rapEnvoyerRangement(); toast("Rangement demandé ✓"); render(); });
-  on("[data-rap-ranger-tout]", () => {
-    const n = gs.reduce((a, g) => a + g.autres.length, 0);
+  on("[data-rap-ranger-tout]", (b) => {
+    const l = gs.filter((g) => !!g.avant === (b.dataset.rapRangerTout === "avant")), n = l.reduce((a, g) => a + g.autres.length, 0); if (!n) return;
     if (!confirm(`Ranger ${n} copie${n > 1 ? "s" : ""} dans « Justificatifs / Doublons » ?\n\nUn exemplaire de chaque pièce reste à sa place. Rien n'est supprimé, et chaque fichier peut être remis.`)) return;
-    gs.forEach((g) => g.autres.forEach((id) => (rapDec()["rg:" + id] = "doublon"))); save(); rapEnvoyerRangement(); toast(n + " fichier" + (n > 1 ? "s" : "") + " à ranger ✓"); render();
+    l.forEach((g) => g.autres.forEach((id) => (rapDec()["rg:" + id] = "doublon"))); save(); rapEnvoyerRangement(); toast(n + " fichier" + (n > 1 ? "s" : "") + " à ranger ✓"); render();
   });
   on("[data-rap-pasdoublon]", (b) => { const g = gs[+b.dataset.rapPasdoublon]; if (!g) return; const ids = [g.garder].concat(g.autres); for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) rapDec()["nd:" + rapPaire(ids[i], ids[j])] = 1; save(); render(); });
   on("[data-rap-comparer]", (b) => { b.dataset.rapComparer.split("|").forEach((id) => { const f = R.F[id]; if (f && f.url) window.open(f.url, "_blank", "noopener"); }); });
