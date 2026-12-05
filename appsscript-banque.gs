@@ -40,7 +40,7 @@
  *     ranges:{ <fileId>: { vers:"doublon"|"ecarte", de:<dossier d'origine>, le, nom, url } } }
  *   montant : négatif = débit, positif = crédit. Dates en AAAA-MM-JJ.
  */
-var VERSION = 10;
+var VERSION = 11;
 // Une facture déjà lue par cette version (ou une plus récente) n'est pas relue quand VERSION change :
 // seuls les relevés le sont. À relever seulement si la lecture des factures elle-même change.
 var VERSION_FACTURES = 9;
@@ -178,7 +178,7 @@ function importerRecusMails(data) {
 // dans operations01-banque.json, allégée, pour que l'app (qui ne voit que ses propres fichiers) la lise.
 // ----------------------------------------------------------------------------
 var FICHIER_QUALIFS = "choice-qualifications.json";
-var QUALIF_CHAMPS = ["nature", "justificatif", "sens", "emetteur", "destinataire", "numero", "date", "heure", "devise", "ttc", "ht", "tva", "pourboire", "pays", "paiement", "carte4", "carte_type", "objet", "autres_totaux", "confiance", "remarque", "sha", "lecture", "pieces", "mail", "depot"];
+var QUALIF_CHAMPS = ["nature", "justificatif", "sens", "emetteur", "destinataire", "numero", "date", "heure", "devise", "ttc", "ht", "tva", "pourboire", "pays", "paiement", "carte4", "carte_type", "objet", "autres_totaux", "confiance", "remarque", "sha", "lecture", "pieces", "mail", "depot", "references", "exercice"];
 // Le plus récent des fichiers de ce nom dont l'utilisateur est propriétaire (jamais un fichier partagé par un tiers).
 function trouverMien(nom) {
   return avecReprise(function () {

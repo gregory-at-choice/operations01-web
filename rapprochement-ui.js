@@ -11,7 +11,7 @@
  *
  * Clés de state.rapDecisions :
  *   nd:<a>|<b>      deux pièces qui ne sont PAS des doublons        od:<a>|<b>   doublon confirmé
- *   nl:<fichier>|<opération>   ce lien n'est pas le bon             cca:<fichier> = "non"  dépense personnelle (écartée)
+ *   nl:<fichier>|<opération>   ce lien n'est pas le bon             cca:<pièce> = "non"  dépense personnelle (écartée)
  *   rg:<fichier> = "doublon" | "ecarte" | "remettre"   rangement demandé au script banque
  *   va:<opération> = "non"     ce virement à l'associé n'est pas un remboursement de compte courant
  *   lk:<opération>  la pièce déjà jointe à cette opération est la bonne (malgré un montant différent)
@@ -59,7 +59,7 @@ function rapCalcul() {
   if (!banqueStore || !banqueStore.qualifs || typeof Rapprochement === "undefined") return null;
   const dec = rapDec();
   const cle = [banqueStore.updatedAt || 0, banqueStore.qualifsMarque || "", banqueFactures().length, banqueOps().length,
-    state.invoices.map((v) => (v.bankOpId ? v.bankOpId : [v.id, v.amount, v.vatRate, v.status, v.paymentDate || v.startDate, v.payMode, v.direction].join(":")) + ">" + (v.bankFactureId || "") + (v.bankFactureIds || []).join("+") + ">" + String(v.receiptUrl || "").slice(-48)).join(","),
+    state.invoices.map((v) => (v.bankOpId ? v.bankOpId : [v.id, v.amount, v.vatRate, v.status, v.paymentDate || v.startDate, v.payMode, v.direction].join(":")) + ">" + (v.bankFactureId || "") + (v.bankFactureIds || []).join("+") + (v.bankPieceIds ? "~" + v.bankPieceIds.join("+") : "") + ">" + String(v.receiptUrl || "").slice(-48)).join(","),
     JSON.stringify(dec)].join("#");
   if (rapCache && rapCache.cle === cle) return rapCache;
   const d = { pasDoublon: {}, doublon: {}, pasLien: {}, cca: {}, lienOk: {}, pasDouble: {} };
@@ -126,6 +126,8 @@ function rapVirementsAssocie(R) {
   return Object.keys(R.O).map((id) => R.O[id]).filter((op) => /VIR/i.test(op.nature || "") && !deja.has(op.id) && dec["va:" + op.id] !== "non" && bankAssociateFor(op))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
+// Motif imprimé sur le relevé (« MOTIF: Remboursement CCA ») : c'est lui qui dit ce qu'est le virement.
+function rapMotif(op) { const m = /MOTIF\s*:\s*(.+?)(?=\s+[A-ZÉ]{2,}\s*:|\s+[\d.\s]+,\d{2}\s*$|$)/.exec(String((op && op.detail) || "")); return m ? m[1].trim().slice(0, 80) : ""; }
 function rapRanges() {
   const dec = rapDec(), faits = (banqueStore && banqueStore.ranges) || {}, out = [];
   const vus = new Set();
@@ -152,10 +154,18 @@ function rapFx(u, op) {
   if (t && t.devise && t.devise !== "EUR" && t.montant && !t.partiel && !(u.opsPlus || []).length) return { devise: t.devise, montant: t.montant, taux: cours(t.montant), source: "banque" };
   return null;
 }
+// Un fichier contient d'ordinaire une seule pièce. Quand l'un de ceux de l'achat en contient plusieurs (facture
+// récapitulative, page de tickets), l'écriture nomme les pièces qu'elle justifie : les autres restent à traiter.
+function rapPiecesDe(R, us) {
+  if (!R.nbPieces) { R.nbPieces = {}; Object.keys(R.P).forEach((k) => { const f = R.P[k].fileId; R.nbPieces[f] = (R.nbPieces[f] || 0) + 1; }); }
+  const ids = []; us.forEach((x) => (x.pieces || []).forEach((id) => { if (R.P[id] && ids.indexOf(id) < 0) ids.push(id); }));
+  return ids.some((id) => R.nbPieces[R.P[id].fileId] > 1) ? ids : null;
+}
 function rapMarquer(inv, f, u, op) {
   inv.receiptUrl = f.url; inv.bankFactureId = f.fileId; inv.noReceipt = false;
   const autres = (u.fichiers || []).filter((x) => x !== f.fileId);
   if (autres.length) inv.bankFactureIds = autres; else delete inv.bankFactureIds;
+  if (u.pieces && u.pieces.length) inv.bankPieceIds = u.pieces; else delete inv.bankPieceIds;
   const fx = rapFx(u, op); if (fx) inv.fx = fx;
 }
 // Relie une unité à son opération : crée l'écriture si besoin, pose le justificatif. Renvoie true si c'est fait.
@@ -171,8 +181,9 @@ function rapAppliquer(R, u, opId, remplacer) {
   const inv = txImportOp(op); if (!inv) return false;
   if (inv.receiptUrl && !remplacer && fichiers.indexOf(inv.bankFactureId) < 0) return false;   // déjà justifiée par une autre pièce : on n'écrase rien
   if (remplacer) delete inv.fx;
-  rapMarquer(inv, f, { fichiers, total: us.length === 1 ? u.total : null, opsPlus: u.opsPlus }, op);
-  (u.opsPlus || []).forEach((id) => { const o2 = R.O[id], i2 = o2 && txImportOp(o2); if (i2 && !i2.receiptUrl) { i2.receiptUrl = f.url; i2.bankFactureId = f.fileId; i2.noReceipt = false; const fx2 = rapFx(null, o2); if (fx2) i2.fx = fx2; } });
+  const pieces = rapPiecesDe(R, us);
+  rapMarquer(inv, f, { fichiers, pieces, total: us.length === 1 ? u.total : null, opsPlus: u.opsPlus }, op);
+  (u.opsPlus || []).forEach((id) => { const o2 = R.O[id], i2 = o2 && txImportOp(o2); if (i2 && !i2.receiptUrl) { i2.receiptUrl = f.url; i2.bankFactureId = f.fileId; i2.noReceipt = false; if (pieces) i2.bankPieceIds = pieces; const fx2 = rapFx(null, o2); if (fx2) i2.fx = fx2; } });
   return true;
 }
 function rapRefuserLien(u, opIds) {
@@ -188,7 +199,7 @@ function rapFusionner(R, ecritureId, opId) {
   const imp = invoiceOfOp(op.id);
   if (imp && imp.id !== m.id) {
     if (imp.direction === "recette") return false;   // jamais un encaissement
-    if (!m.receiptUrl && imp.receiptUrl) { m.receiptUrl = imp.receiptUrl; m.noReceipt = false; ["bankFactureId", "bankFactureIds", "fx"].forEach((k) => { if (imp[k]) m[k] = imp[k]; }); }
+    if (!m.receiptUrl && imp.receiptUrl) { m.receiptUrl = imp.receiptUrl; m.noReceipt = false; ["bankFactureId", "bankFactureIds", "bankPieceIds", "fx"].forEach((k) => { if (imp[k]) m[k] = imp[k]; }); }
     ["categoryName", "contactId", "accountId"].forEach((k) => { if (!m[k] && imp[k]) m[k] = imp[k]; });
     state.invoices = state.invoices.filter((x) => x.id !== imp.id);
   }
@@ -207,6 +218,7 @@ function rapCreerCca(R, u) {
     direction: u.avoir ? "recette" : "depense", status: "payee", amount: Math.round(u.eur * 100) / 100, vatRate: 0, startDate: u.date, hasDueDate: false, dueDate: "", paymentDate: u.date,
     companyId: cid, contactId: null, categoryName: "", payMode: "associe", accountId: null, associateId: asso.id, receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
   const autres = (u.fichiers || []).filter((x) => x !== f.fileId); if (autres.length) v.bankFactureIds = autres;
+  const pieces = rapPiecesDe(R, [u]); if (pieces) v.bankPieceIds = pieces;
   if (u.conversion) v.fx = { devise: u.total.devise, montant: u.total.montant, taux: u.conversion.taux, dateTaux: u.conversion.dateTaux || u.conversion.date || "", source: "BCE" };
   state.invoices.push(v);
   return v;
@@ -336,7 +348,7 @@ function rapSectionPerso(R) {
       <label class="field"><span>Société concernée</span><select data-rap-soc>${state.companies.length > 1 && !cid ? '<option value="">— Choisir —</option>' : ""}${state.companies.map((c) => `<option value="${c.id}" ${c.id === cid ? "selected" : ""}>${esc(c.name || "Société")}</option>`).join("")}</select></label></div>`;
   if (virs.length) {
     h += `<div class="section-h">Virements entre la société et l'associé <span class="pm-tag">${virs.length}</span></div><div class="muted rap-note">Un virement de la société à l'associé rembourse son compte courant ; un virement de l'associé à la société est un apport. Confirme-le pour qu'il entre dans le solde.</div>`;
-    h += virs.map((op) => `<div class="card rap-prop"><div class="inline"><div class="grow"><div class="tx-label">${esc(bankOpLabel(op))}</div><div class="tx-sub">${esc(fmtDate(op.date))} · ${esc(rapCompte(op))} · ${esc((op.detail || "").slice(0, 90))}</div></div><div class="tx-amount ${op.montant >= 0 ? "pos" : "neg"}">${euros(op.montant)}</div></div>
+    h += virs.map((op) => `<div class="card rap-prop"><div class="inline"><div class="grow"><div class="tx-label">${esc(bankOpLabel(op))}</div><div class="tx-sub">${esc(fmtDate(op.date))} · ${esc(rapCompte(op))}${rapMotif(op) ? ` · <strong>Motif : ${esc(rapMotif(op))}</strong>` : ""}</div><div class="tx-sub">${esc((op.detail || "").slice(0, 120))}</div></div><div class="tx-amount ${op.montant >= 0 ? "pos" : "neg"}">${euros(op.montant)}</div></div>
       <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><button class="btn small" data-rap-vir-oui="${esc(op.id)}">${op.montant < 0 ? "Remboursement de compte courant" : "Apport en compte courant"}</button><button class="btn ghost small" data-rap-vir-non="${esc(op.id)}">Autre chose (salaire, frais…)</button></div></div>`).join("");
   }
   if (!us.length) return choix + h + rapVide("Aucune dépense payée personnellement à traiter.");
@@ -373,10 +385,10 @@ function rapSectionAutres(R) {
 function rapDrawerHtml(R) {
   const u = R.U[rapOpen]; if (!u) return "";
   const p = R.P[u.principal] || {}, fid = rapApercu && u.fichiers.indexOf(rapApercu) > -1 ? rapApercu : p.fileId, f = R.F[fid] || {};
-  const q = Object.keys(R.P).map((k) => R.P[k]).find((x) => x.fileId === fid) || p;
+  const q = (u.pieces || []).map((id) => R.P[id]).find((x) => x && x.fileId === fid) || Object.keys(R.P).map((k) => R.P[k]).find((x) => x.fileId === fid) || p;
   const ligne = (k, v) => (v == null || v === "" ? "" : `<tr><td class="muted">${k}</td><td>${v}</td></tr>`);
   const carte = [q.carte_type, q.carte4 ? "•• " + q.carte4 : ""].filter(Boolean).join(" ");
-  const details = `<table class="rap-kv">${ligne("Nature", esc(RAP_NATURES[q.nature] || q.nature || ""))}${ligne("Émetteur", esc(q.emetteur || ""))}${ligne("Au nom de", esc(q.destinataire || ""))}${ligne("Numéro", esc(q.numero || ""))}
+  const details = `<table class="rap-kv">${ligne("Nature", esc(RAP_NATURES[q.nature] || q.nature || ""))}${ligne("Émetteur", esc(q.emetteur || ""))}${ligne("Au nom de", esc(q.destinataire || ""))}${ligne("Numéro", esc(q.numero || ""))}${ligne("Objet", esc(q.objet || ""))}
     ${ligne("Date", q.date ? esc(fmtDate(q.date)) + (q.heure ? " à " + esc(q.heure) : "") : "")}${ligne("Total TTC", q.ttc != null ? esc(rapMontant(q.ttc, q.devise)) : "")}${ligne("Hors taxes", q.ht != null ? esc(rapMontant(q.ht, q.devise)) : "")}${ligne("TVA", q.tva != null ? esc(rapMontant(q.tva, q.devise)) : "")}
     ${ligne("Paiement", esc([{ carte: "Carte", especes: "Espèces", virement: "Virement", prelevement: "Prélèvement", cheque: "Chèque" }[q.paiement] || "", carte].filter(Boolean).join(" ")))}
     ${u.conversion ? ligne("Conversion", `${euros(u.conversion.eur)} au cours BCE de ${esc(String(u.conversion.taux))} ${esc(u.total.devise)} pour 1 €${u.conversion.dateTaux ? " du " + esc(fmtDate(u.conversion.dateTaux)) : ""}`) : ""}${u.debitEur != null ? ligne("Débit en euros", euros(u.debitEur) + " (cours de la banque)") : ""}
@@ -473,13 +485,13 @@ function wireRapprochement(c) {
   const sa = c.querySelector("[data-rap-assoc]"); if (sa) sa.onchange = () => { rapAssoc = sa.value; render(); };
   const ss = c.querySelector("[data-rap-soc]"); if (ss) ss.onchange = () => { rapSoc = ss.value; render(); };
   on("[data-rap-cca]", (b) => { const u = R.U[b.dataset.rapCca]; const v = u && rapCreerCca(R, u); if (v) { save(); rapOpen = null; toast("Écriture créée en compte courant d'associé ✓"); } render(); });
-  on("[data-rap-perso]", (b) => { const u = R.U[b.dataset.rapPerso], p = u && R.P[u.principal]; if (!p) return; rapDec()["cca:" + p.fileId] = "non"; save(); rapOpen = null; render(); });
-  on("[data-rap-retablir]", (b) => { const u = R.U[b.dataset.rapRetablir], p = u && R.P[u.principal]; if (!p) return; delete rapDec()["cca:" + p.fileId]; save(); render(); });
+  on("[data-rap-perso]", (b) => { const u = R.U[b.dataset.rapPerso], p = u && R.P[u.principal]; if (!p) return; rapDec()["cca:" + p.id] = "non"; save(); rapOpen = null; render(); });
+  on("[data-rap-retablir]", (b) => { const u = R.U[b.dataset.rapRetablir], p = u && R.P[u.principal]; if (!p) return; const dec = rapDec(); [p.id].concat(u.pieces || []).forEach((id) => delete dec["cca:" + id]); save(); render(); });
   on("[data-rap-vir-oui]", (b) => {
     const op = R.O[b.dataset.rapVirOui], asso = rapAssocie(); if (!op) return;
     if (!asso) { toast("Choisis d'abord l'associé"); return; }
     const cid = bankCompanyFor(op._compte, op._titulaire) || rapSociete();
-    state.ccaMovements.push({ id: uid(), date: op.date, associateId: asso.id, companyId: cid || null, kind: op.montant < 0 ? "remboursement" : "apport", amount: Math.abs(op.montant), notes: (op.montant < 0 ? "Virement à l'associé" : "Virement de l'associé") + " — " + rapCompte(op), bankOpId: op.id });
+    state.ccaMovements.push({ id: uid(), date: op.date, associateId: asso.id, companyId: cid || null, kind: op.montant < 0 ? "remboursement" : "apport", amount: Math.abs(op.montant), notes: (op.montant < 0 ? "Virement à l'associé" : "Virement de l'associé") + " — " + rapCompte(op) + (rapMotif(op) ? " — " + rapMotif(op) : ""), bankOpId: op.id });
     save(); toast("Mouvement ajouté au compte courant ✓"); render();
   });
   on("[data-rap-vir-non]", (b) => { rapDec()["va:" + b.dataset.rapVirNon] = "non"; save(); render(); });

@@ -14,7 +14,7 @@ quitter le Drive de Grégory (ce dépôt est public).
 | Nom | `choice-qualifications.json` |
 | Emplacement | n'importe où sur le Drive du compte du script banque ; rangé dans `soft/src-json` |
 | Propriétaire | le compte du script banque (un fichier partagé par un tiers est ignoré) |
-| Lu par | `appsscript-banque.gs` v10 et suivantes, à chaque passage (toutes les heures) |
+| Lu par | `appsscript-banque.gs` v11 et suivantes, à chaque passage (toutes les heures) |
 | Effet | recopié dans `operations01-banque.json` : `qualifs`, `fx`, `cartesPerso`, `titulaires`, `qualifsLe`, `qualifsMarque` |
 
 S'il existe plusieurs fichiers de ce nom, le plus récent gagne. Pour le mettre à jour : remplacer le
@@ -60,8 +60,10 @@ passage suivant du script (bouton « Actualiser » dans Finances → Rapprocheme
 | `justificatif` | `true` / `false` | `true` seulement si le document prouve un achat ou une vente : émetteur, date et montant lisibles. Un devis, un bon de commande, une confirmation sans montant, une annonce de remboursement à venir : `false` |
 | `sens` | `achat`, `vente`, `null` | `vente` pour les factures émises par la société |
 | `emetteur`, `destinataire` | texte ou `null` | tels qu'imprimés. Le destinataire décide si la pièce est au nom de la société, du dirigeant ou d'un tiers |
-| `numero` | texte ou `null` | numéro de facture, de reçu, de transaction |
-| `date` | `AAAA-MM-JJ` ou `null` | date de la pièce (pour un ticket de carte : date du paiement) |
+| `numero` | texte ou `null` | numéro de facture, de reçu, de transaction. Comparé sans espaces ni ponctuation (`F-2026 00 42` = `F20260042`) |
+| `references` | liste de textes | numéros d'autres documents du **même achat** que la pièce cite : l'avoir que constate un reçu de remboursement, la facture que solde un reçu. Deux pièces de même date et de même montant dont l'une cite le numéro de l'autre sont réunies en un seul achat (les deux sont gardées). Jamais le numéro d'une facture récapitulative, que toutes ses lignes partagent |
+| `date` | `AAAA-MM-JJ` ou `null` | date de l'achat : celle de la pièce (pour un ticket de carte, date du paiement). Jamais la date d'édition d'un duplicata |
+| `exercice` | année (nombre) | seulement quand la pièce est le **paiement, cette année, d'une facture d'un exercice clos** (numéro de facture d'une année antérieure) : la dépense a pu entrer dans le compte courant d'associé de cet exercice, l'app ne la propose alors qu'« à vérifier » |
 | `heure` | `HH:MM` ou `null` | sert à distinguer deux achats identiques le même jour |
 | `devise` | code ISO (`EUR`, `USD`, `SGD`, `ZAR`…) | devise du total |
 | `ttc`, `ht`, `tva` | nombres ou `null` | jamais calculés ni devinés : `null` si la mention manque. `ttc` est le montant réellement réglé (après points, miles, avoirs) |
@@ -72,7 +74,7 @@ passage suivant du script (bouton « Actualiser » dans Finances → Rapprocheme
 | `carte4`, `carte_type` | texte ou `null` | quatre derniers chiffres et réseau, s'ils sont imprimés |
 | `objet`, `periode` | texte | ce qui a été acheté, période couverte |
 | `autres_totaux` | liste de `{ libelle, montant, devise }` | autres montants imprimés qu'une banque peut débiter : acompte, solde, total converti par le terminal, part réglée par carte |
-| `pieces` | liste | quand un même fichier contient plusieurs achats (plusieurs tickets numérisés ensemble) : un élément par achat supplémentaire, avec `nature`, `date`, `heure`, `ttc`, `ht`, `tva`, `devise`, `carte4`, `paiement`, `numero`, `objet` |
+| `pieces` | liste | quand un même fichier contient plusieurs achats (plusieurs tickets numérisés ensemble, **facture récapitulative** dont chaque ligne est un achat fait à sa date) : un élément par achat supplémentaire, avec `nature`, `date`, `heure`, `ttc`, `ht`, `tva`, `devise`, `carte4`, `carte_type`, `paiement`, `numero`, `objet`, `remarque`. La lecture principale décrit alors le premier achat (son numéro de document, sa date, son montant), jamais le total de la facture : la somme des pièces du fichier est le total imprimé |
 | `confiance` | `haute`, `moyenne`, `basse` | qualité de la lecture |
 | `lecture` | `texte`, `scan`, `mail` | PDF textuel, image numérisée, corps de mail. Deux numéros différents lus dans du texte ne sont jamais pris pour une erreur de lecture |
 | `remarque` | texte | toute réserve utile à l'utilisateur (240 caractères gardés) |
@@ -88,6 +90,14 @@ Règles de lecture, sans exception :
    tranché en rouvrant la pièce. `confiance: "basse"` si un doute demeure.
 3. **Un document qui n'est pas une pièce comptable est dit tel** (`justificatif: false`) : il n'entre
    ni dans les doublons, ni dans le rapprochement.
+4. **Une pièce = un achat.** Une facture récapitulative (ou son duplicata, édité des semaines plus
+   tard) qui reprend plusieurs achats faits à des dates différentes se lit ligne par ligne (`pieces`),
+   chaque ligne avec son numéro de document, sa date et son montant. Le reçu arrivé par mail le jour
+   de l'achat et la ligne de la facture portent alors le même numéro : ils ne font qu'un achat, et
+   rien n'est compté deux fois — ni au rapprochement, ni en compte courant d'associé.
+5. **Un avoir n'est jamais réuni à un achat.** Tout document qui constate un remboursement se lit
+   `nature: "avoir"` ; s'il y en a deux pour le même remboursement (l'avoir et son reçu), l'un cite
+   l'autre dans `references`.
 
 ## 4. Ce que l'app en fait
 
@@ -102,6 +112,10 @@ lectures, les taux et les écritures. Il rend, sans rien écrire :
   converties au cours BCE du jour du paiement quand elles sont en devise ;
 - les **pièces jointes qui ne correspondent pas** à leur transaction, et les **dépenses saisies deux
   fois** (une écriture saisie à la main et la même opération importée du relevé).
+
+Un fichier qui contient plusieurs pièces est suivi pièce par pièce : l'écriture qui en justifie une
+(champ `bankPieceIds`) laisse les autres à traiter, et le fichier n'est proposé au rangement que si
+chacune de ses pièces a son double dans un fichier gardé.
 
 Rien n'est appliqué sans un clic : ni lien, ni fusion, ni écriture en compte courant d'associé, ni
 rangement de fichier.

@@ -165,7 +165,7 @@ iMessage, WhatsApp, confirmations envoyées au relais v25) qui l'applique puis c
 affiche le dossier choisi avec ⏳ en attendant, ✓ une fois appliqué, ou l'erreur. Les décisions sont
 oubliées après 30 jours.
 
-## Rapprochement bancaire (Finances → Rapprochement) (v168–v169, banque v10)
+## Rapprochement bancaire (Finances → Rapprochement) (v168–v170, banque v11)
 
 L'onglet confronte **toutes les pièces** (Drive et mails) à **toutes les opérations** des relevés lus.
 Il s'appuie sur la lecture vérifiée de chaque justificatif (`choice-qualifications.json`, voir
@@ -198,12 +198,27 @@ premier relevé et restée sans paiement est « hors périmètre » : elle ne co
 se retrouve à part, en bas des onglets Doublons (replié) et Autres pièces. Les copies de la période
 sont listées et rangées d'abord ; celles d'avant ont leur propre bouton.
 
+**Un achat n'est compté qu'une fois (v170).** Une facture récapitulative (ou son duplicata, édité des
+semaines plus tard) est lue ligne par ligne : chaque ligne est un achat, avec son numéro de document et
+sa date. Le reçu arrivé par mail le jour de l'achat rejoint la ligne qui porte son numéro ; les lignes
+d'un même fichier ne sont jamais réunies entre elles ; l'écriture créée pour une ligne laisse les autres
+à traiter (`bankPieceIds`). Un avoir n'est jamais réuni à un achat, et l'avoir et le reçu d'un même
+remboursement ne font qu'un. Le paiement, cette année, d'une facture d'un exercice clos n'est proposé en
+compte courant qu'« à vérifier » : il a pu y entrer au titre de cet exercice. « Personnel » ne vaut que
+pour la pièce choisie. Le motif imprimé sur le relevé (« Remboursement CCA ») est affiché sur les
+virements entre la société et l'associé, et gardé sur le mouvement.
+
+**Compte courant d'associé.** Le solde part du **solde d'ouverture** (Finances → Compte courant
+d'associé → « + Mouvement » → « Solde d'ouverture » : le solde des comptes annuels de l'exercice
+précédent, négatif si l'associé doit à la société), auquel s'ajoutent les dépenses passées en compte
+courant et dont se retranchent les remboursements. Un mouvement se modifie en cliquant sa ligne.
+
 Les décisions (liens refusés, doublons confirmés ou écartés, rangements) sont dans
 `state.rapDecisions`, synchronisées entre appareils. Les demandes de rangement sont écrites dans
 `operations01-rangement.json`, lu par le script banque : il ne déplace un fichier que sur une décision
 prise dans l'app, et note ce qu'il a fait dans `ranges`.
 
-**Script banque v10** (aucune nouvelle autorisation) : recopie les lectures, dépose en PDF dans
+**Script banque v11** (aucune nouvelle autorisation) : recopie les lectures (v11 : champs `references` et `exercice`), dépose en PDF dans
 `Justificatifs/Reçus mails` les reçus qui n'existent que dans le corps d'un mail, range les copies
 demandées dans `Justificatifs/Doublons` (ou `Écartés`), et ne relit que les factures nouvelles ou
 modifiées.

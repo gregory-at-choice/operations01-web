@@ -99,11 +99,20 @@
       const q = qualifs && (qualifs[f.fileId] || (f.mail && f.mail.corps && qualifs["mail:" + f.mail.mail])); if (!q) return;
       const base = { fileId: f.fileId, nom: f.nom || "", dossier: f.dossier || "", url: f.url || "", sha: q.sha || "", mail: !!f.mail, creeLe: f.creeLe || "" };
       out.push(Object.assign({ id: f.fileId }, base, q, { tit: titulaire(q.destinataire, T) }));
-      (q.pieces || []).forEach((p, i) => out.push(Object.assign({ id: f.fileId + "#" + (i + 2) }, base, { nature: q.nature, justificatif: true, sens: q.sens, emetteur: q.emetteur, destinataire: q.destinataire, devise: q.devise, pays: q.pays, paiement: q.paiement, carte4: q.carte4, autres_totaux: [], confiance: q.confiance, sha: "" }, p, { tit: titulaire(q.destinataire, T), sousPiece: true })));
+      (q.pieces || []).forEach((p, i) => out.push(Object.assign({ id: f.fileId + "#" + (i + 2) }, base, { nature: q.nature, justificatif: true, sens: q.sens, emetteur: q.emetteur, destinataire: q.destinataire, devise: q.devise, pays: q.pays, paiement: q.paiement, carte4: q.carte4, carte_type: q.carte_type, lecture: q.lecture, autres_totaux: [], confiance: q.confiance, sha: "" }, p, { tit: titulaire(q.destinataire, T), sousPiece: true })));
     });
     return out;
   }
   const estAchat = (p) => p.justificatif && p.sens === "achat";
+  // Numéros portés par une pièce : le sien et ceux qu'elle cite (« references » : la facture que règle un reçu ou que
+  // corrige un avoir). Comparés sans espaces ni ponctuation : « F-2026 00 42 » et « F20260042 » sont le même.
+  const compact = (s) => norm(s).replace(/ /g, "");
+  const numeros = (p, propre) => [p.numero].concat(!propre && Array.isArray(p.references) ? p.references : []).map(compact).filter(Boolean);
+  // propre : on ne compare que le numéro que porte chaque pièce (deux exemplaires du même document).
+  function memeNumero(a, b, propre) {
+    const A = numeros(a, propre), B = numeros(b, propre);
+    return A.some((x) => B.some((y) => x === y || (x.length >= 6 && y.length >= 6 && (x.indexOf(y) > -1 || y.indexOf(x) > -1))));
+  }
   const paire = (a, b) => [a, b].sort().join("|");
   // Identifiant du fichier Drive dans un lien « https://drive.google.com/file/d/<id>/view » ou « …?id=<id> ».
   const idDrive = (url) => { const m = /\/d\/([-\w]{20,})|[?&]id=([-\w]{20,})/.exec(String(url || "")); return m ? m[1] || m[2] : null; };
@@ -148,29 +157,46 @@
     const liens = [], doutes = [], voisins = [];
     const texte = (p) => p.lecture === "mail" || p.lecture === "texte";   // lu dans du texte, pas par reconnaissance de caractères
     // Un lien douteux (rien pour trancher) ne réunit rien tant que l'utilisateur ne l'a pas confirmé.
+    // Les pièces d'un même fichier sont, par construction, des achats différents (les lignes d'une facture
+    // récapitulative, les tickets d'une même page) : aucun lien ne les réunit, même par l'intermédiaire d'une
+    // troisième pièce (un reçu du même montant que deux lignes n'en justifie qu'une). Seule exception : le détail
+    // d'une facture, dont les parties peuvent avoir été numérisées ensemble.
+    const membresDe = {}; const groupe = (p) => membresDe[find(p.id)] || [p];
+    const memeFichier = (a, b) => { const A = groupe(a), B = groupe(b); return A.some((x) => B.some((y) => x.fileId === y.fileId && x.id !== y.id)); };
     const unir = (a, b, type, sur, raison) => {
       if (refus[cle(a.id, b.id)] || refus[cle(a.fileId, b.fileId)]) return;
+      const ra = find(a.id), rb = find(b.id);
+      if (ra !== rb && type !== "detail" && memeFichier(a, b)) return;
       if (!sur && !(confirme[cle(a.id, b.id)] || confirme[cle(a.fileId, b.fileId)])) { doutes.push({ a: a.id, b: b.id, raison }); voisins.push([a.id, b.id]); return; }
-      liens.push({ a: a.id, b: b.id, type, sur: true, raison }); parent[find(a.id)] = find(b.id);
+      liens.push({ a: a.id, b: b.id, type, sur: true, raison });
+      if (ra !== rb) { const M = groupe(a).concat(groupe(b)); parent[ra] = rb; membresDe[rb] = M; delete membresDe[ra]; }
       if (type === "identique" || type === "copie") parentC[findC(a.id)] = findC(b.id);
     };
-    const parSha = {};
-    ps.forEach((p) => { if (p.sha && !p.sousPiece) (parSha[p.sha] = parSha[p.sha] || []).push(p); });
-    Object.keys(parSha).forEach((s) => { const g = parSha[s]; for (let i = 1; i < g.length; i++) unir(g[0], g[i], "identique", true, "Même fichier"); });
+    // Deux fichiers identiques : leurs pièces se répondent une à une.
+    const parSha = {}, sousDe = {};
+    ps.forEach((p) => { if (p.sousPiece) (sousDe[p.fileId] = sousDe[p.fileId] || []).push(p); else if (p.sha) (parSha[p.sha] = parSha[p.sha] || []).push(p); });
+    Object.keys(parSha).forEach((s) => { const g = parSha[s]; for (let i = 1; i < g.length; i++) { unir(g[0], g[i], "identique", true, "Même fichier"); const A = sousDe[g[0].fileId] || [], B = sousDe[g[i].fileId] || []; if (A.length === B.length) A.forEach((x, k) => unir(x, B[k], "identique", true, "Même fichier")); } });
     const J = ps.filter((p) => p.justificatif && p.ttc != null && p.date && p.devise);
     const parCle = {};
     J.forEach((p) => { const k = p.sens + "|" + p.devise + "|" + cents(p.ttc) + "|" + p.date; (parCle[k] = parCle[k] || []).push(p); });
-    Object.keys(parCle).forEach((k) => {
+    // Deux passes : les numéros d'abord (la preuve la plus forte), le reste ensuite — un reçu rejoint ainsi la ligne
+    // qui porte son numéro, pas une autre ligne du même montant.
+    [true, false].forEach((parNumero) => Object.keys(parCle).forEach((k) => {
       const g = parCle[k];
       for (let i = 0; i < g.length; i++) for (let j = i + 1; j < g.length; j++) {
         const a = g[i], b = g[j];
         if (find(a.id) === find(b.id) || a.fileId === b.fileId) continue;
         const nomOk = memeNom(a.emetteur, b.emetteur) || norm(a.emetteur) === norm(b.emetteur);
         const numA = norm(a.numero), numB = norm(b.numero);
-        const memeNum = numA && numB && (numA === numB || (numA.length >= 6 && numB.length >= 6 && (numA.indexOf(numB) > -1 || numB.indexOf(numA) > -1)));
+        const memeNum = memeNumero(a, b);
+        if (parNumero !== !!(memeNum && (nomOk || (RANG[a.nature] || 0) === (RANG[b.nature] || 0)))) continue;
         const hA = a.heure, hB = b.heure, memeHeure = hA && hB && Math.abs(minutes(hA) - minutes(hB)) <= 3, heureDiff = hA && hB && !memeHeure;
         const memeNature = (RANG[a.nature] || 0) === (RANG[b.nature] || 0);
-        if (memeNum && (nomOk || memeNature)) unir(a, b, memeNature ? "copie" : "achat", true, "Même numéro " + (a.numero || ""));
+        if ((a.nature === "avoir") !== (b.nature === "avoir")) continue;   // un avoir n'est jamais la copie, ni le reçu, de l'achat qu'il corrige
+        // Même numéro : deux exemplaires du même document. Une pièce qui cite seulement le numéro de l'autre (le reçu
+        // d'un remboursement et l'avoir, le reçu d'un paiement et la facture) est un autre document du même achat.
+        const memePiece = memeNature && memeNumero(a, b, true);
+        if (memeNum && (nomOk || memeNature)) unir(a, b, memePiece ? "copie" : "achat", true, memePiece || !memeNature ? "Même numéro " + (a.numero || "") : "Même opération : l'une des pièces cite le numéro de l'autre");
         else if (!nomOk) continue;
         else if (a.carte4 && b.carte4 && a.carte4 !== b.carte4) continue;   // deux cartes différentes : deux paiements
         // le relevé tranche : une seule opération de ce montant ce jour-là sur la carte de la société (voir « passe »)
@@ -183,11 +209,11 @@
         else if (numA && numB) { voisins.push([a.id, b.id]); continue; }   // deux numéros différents, pas d'heure pour trancher : deux pièces distinctes
         else unir(a, b, "copie", false, "Même émetteur, même date, même montant");
       }
-    });
+    }));
     // Ticket de carte en euros d'un achat facturé en devise (conversion par le terminal) : même achat.
     J.forEach((a) => (a.autres_totaux || []).forEach((t) => {
       if (!t || t.devise === a.devise || t.montant == null) return;
-      J.forEach((b) => { if (b.id !== a.id && find(a.id) !== find(b.id) && b.devise === t.devise && egal(b.ttc, t.montant) && Math.abs(jours(a.date, b.date)) <= 4 && memeNom(a.emetteur, b.emetteur)) unir(a, b, "achat", true, "Même achat : débit en " + a.devise + " d'une note en " + b.devise); });
+      J.forEach((b) => { if (b.id !== a.id && find(a.id) !== find(b.id) && (a.nature === "avoir") === (b.nature === "avoir") && b.devise === t.devise && egal(b.ttc, t.montant) && Math.abs(jours(a.date, b.date)) <= 4 && memeNom(a.emetteur, b.emetteur)) unir(a, b, "achat", true, "Même achat : débit en " + a.devise + " d'une note en " + b.devise); });
     }));
     // Détail d'une facture : plusieurs pièces du même émetteur et du même jour dont la somme est le total d'une autre
     // (une facture de 3 billets et les 3 reçus de billet). Un seul achat.
@@ -196,7 +222,7 @@
     Object.keys(parJour).forEach((k) => {
       const g = parJour[k]; if (g.length < 3) return;
       g.forEach((x) => {
-        const reps = {}; g.forEach((p) => { if (p.id !== x.id && cents(p.ttc) < cents(x.ttc) && cents(p.ttc) > 0 && memeNom(p.emetteur, x.emetteur)) reps[find(p.id)] = reps[find(p.id)] || p; });
+        const reps = {}; g.forEach((p) => { if (p.id !== x.id && (p.nature === "avoir") === (x.nature === "avoir") && cents(p.ttc) < cents(x.ttc) && cents(p.ttc) > 0 && memeNom(p.emetteur, x.emetteur)) reps[find(p.id)] = reps[find(p.id)] || p; });
         const parts = Object.keys(reps).map((r) => reps[r]).filter((p) => find(p.id) !== find(x.id)); if (parts.length < 2 || parts.length > 8) return;
         const sol = sommes(parts, cents(x.ttc));
         if (sol) sol.forEach((p) => unir(p, x, "detail", true, "Détail de la facture de " + Number(x.ttc).toFixed(2) + " " + x.devise));
@@ -255,26 +281,43 @@
     // Liens déjà posés (pièce jointe à une écriture, par son identifiant ou par son lien Drive). Chacun est contrôlé :
     // une pièce lue qui ne correspond pas au débit (autre montant, autre commerçant) ne justifie pas l'opération —
     // le lien est signalé (« liens ») et l'opération redevient à rapprocher, sauf si l'utilisateur l'a confirmé.
-    const utilises = new Set(), opDeFichier = {}, fichiersDeOp = {}, liens = [], opDouteuse = {};
-    const parFichier = {}; ps.forEach((p) => (parFichier[p.fileId] = parFichier[p.fileId] || []).push(p));
+    const utilises = new Set(), piecesUtilisees = new Set(), opDePiece = {}, piecesDeOp = {}, liens = [], opDouteuse = {};
+    const parFichier = {}, pieceParId = {}; ps.forEach((p) => { (parFichier[p.fileId] = parFichier[p.fileId] || []).push(p); pieceParId[p.id] = p; });
     const lienOk = decisions.lienOk || {};
+    const fichiersDe = (v) => [v.bankFactureId || idDrive(v.receiptUrl)].concat(v.bankFactureIds || []).filter(Boolean);
+    // Pièces qu'une écriture justifie. Un fichier ne contient d'ordinaire qu'une pièce. S'il en contient plusieurs,
+    // l'écriture nomme les siennes (« bankPieceIds ») ; à défaut (lien posé à la main), ce sont celles que désigne
+    // le débit, ou le montant de l'écriture ; et si rien ne les distingue, toutes.
+    const visees = (v, ids, o) => {
+      const out = [], nommees = (v.bankPieceIds || []).map((id) => pieceParId[id]).filter((p) => p && ids.indexOf(p.fileId) > -1);
+      ids.forEach((id) => {
+        const L = parFichier[id] || []; if (L.length < 2) { L.forEach((p) => out.push(p)); return; }
+        const n = nommees.filter((p) => p.fileId === id); if (n.length) { n.forEach((p) => out.push(p)); return; }
+        const A = L.filter((p) => estAchat(p) && p.ttc != null && p.devise), t = Math.round((v.amount || 0) * (1 + (v.vatRate || 0) / 100) * 100);
+        const c = o ? A.filter((p) => concorde(p, o)) : A.filter((p) => p.devise === "EUR" && cents(p.ttc) === t);
+        (c.length ? c : L).forEach((p) => out.push(p));
+      });
+      return out;
+    };
     ecritures.forEach((v) => {
-      const ids = [v.bankFactureId || idDrive(v.receiptUrl)].concat(v.bankFactureIds || []).filter(Boolean); if (!ids.length) return;
+      const ids = fichiersDe(v); if (!ids.length) return;
       const o = v.bankOpId ? opParId[v.bankOpId] : null;
       if (o && o.montant < 0 && o.n === 1 && !lienOk[o.id]) {
         const P = []; ids.forEach((id) => (parFichier[id] || []).forEach((p) => (groupeDe[p.id] ? groupeDe[p.id].membres : [p]).forEach((m) => { if (P.indexOf(m) < 0) P.push(m); })));
         const A = P.filter((p) => estAchat(p) && p.ttc != null && p.devise);
         if (A.length && !A.some((p) => concorde(p, o))) { const x = { opId: o.id, ecriture: v.id || null, fichier: ids[0], piece: A[0].id }; liens.push(x); opDouteuse[o.id] = x; return; }
       }
-      ids.forEach((id) => { utilises.add(id); if (v.bankOpId) opDeFichier[id] = v.bankOpId; });
-      if (v.bankOpId) fichiersDeOp[v.bankOpId] = ids;
+      const P = visees(v, ids, o);
+      ids.forEach((id) => utilises.add(id));
+      P.forEach((p) => { piecesUtilisees.add(p.id); if (v.bankOpId) opDePiece[p.id] = v.bankOpId; });
+      if (v.bankOpId) piecesDeOp[v.bankOpId] = P.map((p) => p.id);
     });
     const opJustifiee = new Set(ecritures.filter((v) => v.bankOpId && (v.receiptUrl || v.bankFactureId) && !opDouteuse[v.bankOpId]).map((v) => v.bankOpId));
     // Écritures en double : l'opération jumelle d'une écriture saisie à la main qui porte une pièce est justifiée par elle.
     const dbl = doubles(ecritures, ops, decisions.pasDouble), ecrParId = {}; ecritures.forEach((v) => { if (v.id) ecrParId[v.id] = v; });
     dbl.forEach((d) => {
       const v = ecrParId[d.ecriture]; if (!d.sur || !v || !(v.receiptUrl || v.bankFactureId)) return;
-      opJustifiee.add(d.opId); const ids = [v.bankFactureId || idDrive(v.receiptUrl)].concat(v.bankFactureIds || []).filter(Boolean); if (ids.length && !fichiersDeOp[d.opId]) fichiersDeOp[d.opId] = ids;
+      opJustifiee.add(d.opId); const ids = fichiersDe(v); if (ids.length && !piecesDeOp[d.opId]) piecesDeOp[d.opId] = visees(v, ids, opParId[d.opId]).map((p) => p.id);
     });
     // Couverture des relevés : du premier jour lu au dernier jour commun à tous les comptes.
     const parCompte = {};
@@ -293,8 +336,8 @@
       const principal = membres.slice().sort(ordre)[0];
       unites.push({ id: principal.id, principal, membres, groupe: g || null });
     });
-    const uniteDe = {}, uniteParId = {}, uniteDeFichier = {};
-    unites.forEach((u) => { uniteParId[u.id] = u; u.membres.forEach((m) => { uniteDe[m.id] = u; if (!uniteDeFichier[m.fileId]) uniteDeFichier[m.fileId] = u; }); });
+    const uniteDe = {}, uniteParId = {};
+    unites.forEach((u) => { uniteParId[u.id] = u; u.membres.forEach((m) => (uniteDe[m.id] = u)); });
     unites.forEach((u) => {
       const P = u.membres;
       u.date = (P.find((p) => p.nature === "ticket_cb" && p.date) || P.find((p) => p.date) || {}).date || null;   // le ticket de carte porte la date du débit
@@ -313,8 +356,8 @@
       P.forEach((p) => (p.autres_totaux || []).forEach((t) => { if (t && t.montant > 0) ajoute(t.montant, t.devise || p.devise, true, t.libelle); }));
       u.montants = M;
       u.total = M.find((x) => !x.partiel && x.devise === u.principal.devise) || M.find((x) => !x.partiel) || null;
-      u.dejaOp = P.map((p) => opDeFichier[p.fileId]).find(Boolean) || null;
-      u.dejaUtilise = P.some((p) => utilises.has(p.fileId));
+      u.dejaOp = P.map((p) => opDePiece[p.id]).find(Boolean) || null;
+      u.dejaUtilise = P.some((p) => piecesUtilisees.has(p.id));
       u.refusOps = new Set(); P.forEach((p) => ((decisions.pasLien || {})[p.fileId] || []).forEach((o) => u.refusOps.add(o)));
     });
 
@@ -430,7 +473,7 @@
     const tenuPar = {};
     certains.forEach((c) => (tenuPar[c.o.id] = c.u)); groupesOp.forEach((g) => (tenuPar[g.o.id] = g.unites[0]));
     Object.keys(plus).forEach((id) => plus[id].forEach((x) => (tenuPar[x.o.id] = uniteParId[id])));
-    Object.keys(fichiersDeOp).forEach((op) => { if (!tenuPar[op]) tenuPar[op] = fichiersDeOp[op].map((f) => uniteDeFichier[f]).find(Boolean) || null; });
+    Object.keys(piecesDeOp).forEach((op) => { if (!tenuPar[op]) tenuPar[op] = piecesDeOp[op].map((id) => uniteDe[id]).find(Boolean) || null; });
     const prises = rapprochables.filter((o) => prisO.has(o.id) || opJustifiee.has(o.id)), memoDeja = {}, pasDoublon = decisions.pasDoublon || {};
     const dejaDe = (u) => {
       if (!(u.id in memoDeja)) memoDeja[u.id] = prises.map((o) => candidat(u, o)).filter((c) => {
@@ -446,10 +489,11 @@
     const certainDe = {}; certains.forEach((c) => (certainDe[c.u.id] = c)); groupesOp.forEach((g) => g.unites.forEach((u) => (certainDe[u.id] = { u, o: g.o, groupe: true, unites: g.unites, nom: true, ecartJours: 0, montant: u.total })));
     const resultat = [];
     unites.forEach((u) => {
-      const r = { id: u.id, fichiers: u.membres.map((m) => m.fileId).filter((x, i, a) => a.indexOf(x) === i), principal: u.principal.id, date: u.date, total: u.total, tit: u.tit };
+      const r = { id: u.id, fichiers: u.membres.map((m) => m.fileId).filter((x, i, a) => a.indexOf(x) === i), pieces: u.membres.map((m) => m.id), principal: u.principal.id, date: u.date, total: u.total, tit: u.tit };
       const eur = u.total ? enEuros(fx, u.total.montant, u.total.devise, u.date) : null;
       if (eur && u.total.devise !== "EUR") r.conversion = eur;
-      const cca = (decisions.cca || {})[u.principal.fileId];
+      // « Dépense personnelle » : la décision vaut pour l'achat, quelle que soit celle de ses pièces qui la porte.
+      const dc = decisions.cca || {}, mc = u.membres.find((m) => dc[m.id] !== undefined), cca = mc ? dc[mc.id] : undefined;
       if (u.dejaUtilise) { r.statut = "relie"; r.opId = u.dejaOp; }
       else if (u.tit === "tiers") { r.statut = "tiers"; r.raison = "Pièce au nom de " + (u.principal.destinataire || "un tiers"); }
       else if (!u.total || !u.date) { r.statut = "illisible"; r.raison = "Montant, devise ou date non lisible : à saisir à la main"; }
@@ -476,6 +520,9 @@
         else if (u.principal.nature === "facture" && (u.paiement === "inconnu" || u.paiement === "virement" || u.paiement === "prelevement" || u.paiement === "cheque")) { r.statut = "sans_paiement"; r.raison = "Aucun paiement trouvé sur les comptes de la société"; }
         else { r.statut = "cca"; r.sur = false; r.raison = "Aucun débit correspondant sur les comptes de la société"; }
       }
+      // Paiement, cette année, d'une facture d'un exercice déjà clos : elle a pu entrer dans le compte courant de cet exercice.
+      const ex = Number((u.membres.find((m) => m.exercice) || {}).exercice) || 0;
+      if (r.statut === "cca" && ex && couverture && ex < Number(couverture.du.slice(0, 4))) { r.sur = false; r.exercice = ex; r.raison = "Règle une facture de " + ex + " : à passer en compte courant seulement si elle n'y figure pas déjà au titre de " + ex; }
       if (cca === true && r.statut !== "certain" && r.statut !== "relie") { r.statut = "cca"; r.sur = true; r.raison = "Confirmée payée personnellement"; }
       if (r.statut === "cca" && eur) { r.eur = eur.eur; if (u.avoir) r.avoir = true; }
       if (plus[u.id]) r.opsPlus = plus[u.id].map((x) => x.o.id);
@@ -511,10 +558,22 @@
       const ecart = Math.min.apply(null, [].concat.apply([], u.dates.map((a) => t.dates.map((b) => Math.abs(jours(a, b))))));
       if (ecart <= 15) doutesAchat.push({ a: u.principal.id, b: t.principal.id, type: "achat", raison: "Même achat ? Une seule opération de ce montant sur les comptes de la société" });
     });
+    // Copies à ranger. Un fichier qui contient plusieurs pièces n'est une copie que s'il est identique au fichier
+    // gardé, ou si chacune de ses pièces a son double, gardé, dans un autre fichier : le ranger ne doit rien faire perdre.
+    const couverte = {}, identique = {};
+    groupes.forEach((g) => g.copies.forEach((c) => c.membres.forEach((m) => { if (m.fileId === c.garder.fileId) return; couverte[m.id] = true; if (c.identiques) identique[m.fileId] = true; })));
+    const rangeable = (f) => !!identique[f] || (parFichier[f] || []).filter((p) => p.justificatif).every((p) => couverte[p.id]);
+    const copies = [], vuesCopies = new Set();
+    groupes.forEach((g) => g.copies.forEach((c) => {
+      const autres = c.membres.slice(1).map((m) => m.fileId).filter((f, i, a) => f !== c.garder.fileId && a.indexOf(f) === i && rangeable(f));
+      const k = c.garder.fileId + ">" + autres.slice().sort().join(",");
+      if (!autres.length || vuesCopies.has(k)) return;
+      vuesCopies.add(k); copies.push({ garder: c.garder.fileId, autres, sur: c.sur, identiques: c.identiques, raison: c.identiques ? "Même fichier" : c.raison });
+    }));
     return {
       couverture, cartes, unites: resultat, frais, opsSansPiece, liens, ecrituresDoubles: dbl,
       // Doublons : copies d'une même pièce — on en garde une, les autres peuvent être rangées à part.
-      doublons: [].concat.apply([], groupes.map((g) => g.copies.map((c) => ({ garder: c.garder.fileId, autres: c.membres.slice(1).map((m) => m.fileId).filter((f, i, a) => f !== c.garder.fileId && a.indexOf(f) === i), sur: c.sur, identiques: c.identiques, raison: c.identiques ? "Même fichier" : c.raison })))).filter((d) => d.autres.length),
+      doublons: copies,
       // Achats documentés par plusieurs pièces différentes (facture + reçu, note + ticket de carte, détail d'une facture) : tout est gardé.
       achats: groupes.filter((g) => g.types.some((t) => t === "achat" || t === "detail")).map((g) => ({ principal: g.garder.fileId, fichiers: g.membres.map((m) => m.fileId).filter((f, i, a) => a.indexOf(f) === i), raison: (g.liens.find((l) => l.type === "achat" || l.type === "detail") || {}).raison || "" })),
       // Pièces qui se ressemblent sans rien pour trancher (ni numéro ni heure) : à confirmer par l'utilisateur.
@@ -546,5 +605,5 @@
     if (out.length > 1 && out.every((s) => s.map((u) => cents(u.total.montant)).sort().join() === out[0].map((u) => cents(u.total.montant)).sort().join())) return [out[0]];
     return out;
   }
-  return { calculer, lireOp, taux, enEuros, memeNom, titulaire, reglesTitulaires, pieces, doublons, doubles, idDrive, VERSION: 2 };
+  return { calculer, lireOp, taux, enEuros, memeNom, titulaire, reglesTitulaires, pieces, doublons, doubles, idDrive, VERSION: 3 };
 });

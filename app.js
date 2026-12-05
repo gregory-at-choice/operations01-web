@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v169";
+const APP_VERSION = "v170";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -371,7 +371,7 @@ function ccaLines(associateId, companyId) {
   state.invoices.filter((v) => paidByAssociate(v) && v.associateId === associateId && (!companyId || v.companyId === companyId))
     .forEach((v) => lines.push({ date: v.startDate || "", label: v.title || "Facture", detail: companyName(v.companyId), amount: (v.direction === "depense" ? 1 : -1) * invTTC(v), kind: v.direction === "depense" ? "Avance (facture)" : "Encaissement", invoiceId: v.id }));
   state.ccaMovements.filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
-    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : "Mouvement"), detail: companyName(m.companyId), amount: (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : "Autre", movementId: m.id }));
+    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Mouvement"), detail: companyName(m.companyId), amount: (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Autre", movementId: m.id }));
   return lines.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 }
 const recettes = () => state.invoices.filter((v) => v.direction === "recette");
@@ -6561,7 +6561,7 @@ function financeCCA() {
   const cards = actifs.map((c) => {
     const solde = ccaBalance(c.id);
     const parSociete = state.companies.map((co) => ({ co, s: ccaBalance(c.id, co.id) })).filter((x) => Math.abs(x.s) > 0.005);
-    const lines = ccaLines(c.id).slice(0, 40).map((l) => `<tr>
+    const lines = ccaLines(c.id).slice(0, 500).map((l) => `<tr${l.movementId ? ` data-edit-cca="${esc(l.movementId)}" style="cursor:pointer" title="Modifier ce mouvement"` : ""}>
       <td style="white-space:nowrap">${esc(fmtDate(l.date))}</td>
       <td>${esc(l.label)}<div class="muted" style="font-size:12px">${esc(l.kind)}${l.detail ? " · " + esc(l.detail) : ""}</div></td>
       <td class="num" style="color:${l.amount >= 0 ? "var(--positive)" : "#d23c3c"}">${euros(l.amount)}</td></tr>`).join("");
@@ -6583,13 +6583,15 @@ function financeCCA() {
 }
 function ccaEditor(movementId, associateId) {
   const m = movementId ? state.ccaMovements.find((x) => x.id === movementId) : null;
-  const cur = m || { id: null, date: todayISO(), associateId, companyId: (state.companies[0] || {}).id || null, kind: "apport", amount: 0, notes: "" };
+  // Société proposée : celle dont les relevés sont importés (la même que le rapprochement), à défaut la première.
+  const cur = m || { id: null, date: todayISO(), associateId, companyId: (typeof rapSociete === "function" && rapSociete()) || (state.companies[0] || {}).id || null, kind: "apport", amount: 0, notes: "" };
   const comOpts = ['<option value="">Aucune société</option>'].concat(state.companies.map((c) => `<option value="${c.id}" ${c.id === cur.companyId ? "selected" : ""}>${esc(c.name || "Sans nom")}</option>`)).join("");
-  const kinds = [["apport", "Apport / avance de l'associé (+)"], ["remboursement", "Remboursement à l'associé (−)"], ["autre", "Autre (+)"]];
+  // « ouverture » : le solde repris des comptes annuels de l'exercice précédent (négatif si l'associé doit à la société).
+  const kinds = [["apport", "Apport / avance de l'associé (+)"], ["remboursement", "Remboursement à l'associé (−)"], ["ouverture", "Solde d'ouverture — report de l'exercice précédent"], ["autre", "Autre (+)"]];
   showModal(`<div class="modal-head"><strong class="grow">Mouvement de compte courant</strong><button class="btn ghost small" data-modal-close>✕</button></div>
     <label class="field"><span>Date</span><input type="date" id="ccaDate" value="${esc(cur.date)}"/></label>
     <label class="field"><span>Nature</span><select id="ccaKind">${kinds.map(([k, l]) => `<option value="${k}" ${k === cur.kind ? "selected" : ""}>${l}</option>`).join("")}</select></label>
-    <label class="field"><span>Montant (€)</span><input type="number" id="ccaAmount" value="${cur.amount || 0}"/></label>
+    <label class="field"><span>Montant (€)</span><input type="number" step="0.01" inputmode="decimal" id="ccaAmount" value="${cur.amount || 0}"/></label>
     <label class="field"><span>Société</span><select id="ccaCompany">${comOpts}</select></label>
     <label class="field"><span>Libellé</span><input id="ccaNotes" value="${esc(cur.notes)}"/></label>
     <div class="inline" style="margin-top:12px"><button class="btn" id="ccaSave">Enregistrer</button><span class="grow"></span>
@@ -6602,6 +6604,7 @@ function ccaEditor(movementId, associateId) {
       kind: document.getElementById("ccaKind").value, amount: Math.abs(parseFloat(document.getElementById("ccaAmount").value) || 0),
       notes: document.getElementById("ccaNotes").value
     };
+    if (o.kind === "ouverture") { const brut = parseFloat(document.getElementById("ccaAmount").value) || 0; o.amount = Math.round(brut * 100) / 100; if (!o.notes) o.notes = "Solde d'ouverture"; }
     if (m) Object.assign(m, o); else state.ccaMovements.push(o);
     save(); closeModal(); render();
   };
@@ -8173,6 +8176,7 @@ function wire() {
 
   // compte courant d'associé
   c.querySelectorAll("[data-add-cca]").forEach((b) => b.onclick = () => ccaEditor(null, b.dataset.addCca));
+  c.querySelectorAll("[data-edit-cca]").forEach((b) => b.onclick = () => ccaEditor(b.dataset.editCca));
 
   // salaires
   const salMonth = c.querySelector("#salMonth"); if (salMonth) salMonth.onchange = () => { salaryMonth = salMonth.value; render(); };
@@ -9026,7 +9030,7 @@ function importJSON(text) {
   const accByKey = {};
   (data.accounts || []).forEach((a) => { const na = { id: uid(), companyId: compByName[a.companyName] || null, name: a.name || "", initialBalance: Number(a.initialBalance) || 0, balanceDate: (a.balanceDate || "").slice(0, 10) || todayISO() }; state.accounts.push(na); if (na.name) accByKey[(a.companyName || "") + "|" + na.name] = na.id; });
   const assoByName = {}; state.contacts.forEach((c) => { assoByName[contactName(c)] = c.id; });
-  (data.ccaMovements || []).forEach((m) => state.ccaMovements.push({ id: uid(), date: (m.date || "").slice(0, 10) || todayISO(), associateId: assoByName[m.associateName] || null, companyId: compByName[m.companyName] || null, kind: ["apport", "remboursement", "autre"].indexOf(m.kind) > -1 ? m.kind : "apport", amount: Math.abs(Number(m.amount) || 0), notes: m.notes || "" }));
+  (data.ccaMovements || []).forEach((m) => state.ccaMovements.push({ id: uid(), date: (m.date || "").slice(0, 10) || todayISO(), associateId: assoByName[m.associateName] || null, companyId: compByName[m.companyName] || null, kind: ["apport", "remboursement", "ouverture", "autre"].indexOf(m.kind) > -1 ? m.kind : "apport", amount: m.kind === "ouverture" ? Number(m.amount) || 0 : Math.abs(Number(m.amount) || 0), notes: m.notes || "" }));
   (data.salaries || []).forEach((s) => state.salaries.push({ id: uid(), contactId: assoByName[s.contactName] || null, name: s.name || "", companyId: compByName[s.companyName] || null, month: (s.month || "").slice(0, 7) || new Date().toISOString().slice(0, 7), gross: Number(s.gross) || 0, charges: Number(s.charges) || 0, net: Number(s.net) || 0, status: s.status === "paye" ? "paye" : "aPayer", paymentDate: (s.paymentDate || "").slice(0, 10), accountId: null, notes: s.notes || "", invoiceId: null }));
   (data.slots || []).forEach((s) => state.slots.push({ id: uid(), date: (s.date || "").slice(0, 10) || todayISO(), start: clampStart(snap(Number(s.start) || DAY_START)), duration: Math.max(MIN_DUR, snap(Number(s.duration) || DEFAULT_DUR)), title: s.title || "Créneau", taskId: null, missionId: missionByTitle[s.missionTitle] || null, notes: s.notes || "", createdAt: Date.now() }));
   (data.recurrences || []).forEach((r) => state.recurrences.push({ id: uid(), kind: r.kind === "task" ? "task" : "invoice", active: r.active !== false, title: r.title || "", frequency: (FREQS.some((f) => f.code === r.frequency) ? r.frequency : "mensuelle"), anchorDate: (r.anchorDate || "").slice(0, 10) || todayISO(), lastGenerated: (r.lastGenerated || "").slice(0, 10) || null, direction: r.direction === "recette" ? "recette" : "depense", amount: Number(r.amount) || 0, vatRate: r.vatRate == null ? 20 : Number(r.vatRate), categoryName: r.categoryName || "", companyId: compByName[r.companyName] || null, missionId: missionByTitle[r.missionTitle] || null }));

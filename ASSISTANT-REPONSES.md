@@ -571,7 +571,7 @@ même POST que le brief ou les estimations. L'app affiche ⏳ tant qu'aucune con
   le dossier dans `proposition.dossier` des prochains événements du même expéditeur (l'app le
   présélectionnera).
 
-## 12. Justificatifs : tenir la lecture à jour pour le rapprochement bancaire (v168, banque v10)
+## 12. Justificatifs : tenir la lecture à jour pour le rapprochement bancaire (v168–v170, banque v11)
 
 Le rapprochement (Finances → Rapprochement) s'appuie sur `choice-qualifications.json`, la lecture
 vérifiée de chaque justificatif. Son format et ses règles sont dans `CONTRAT-QUALIFICATIONS.md`. Ce
@@ -588,6 +588,11 @@ Ce que le Mac mini fait, une fois par jour (heure creuse, traitement par lots) :
    corps du message (clé `mail:<identifiant>`).
 3. Lire chaque pièce selon le contrat — rien n'est déduit, tout champ absent vaut `null` — puis relire
    de façon indépendante, et trancher tout désaccord en rouvrant la pièce.
+   **Une pièce = un achat** (v170) : une facture récapitulative ou un duplicata qui reprend plusieurs
+   achats se lit ligne par ligne (`pieces`), chaque ligne avec son numéro de document et sa date
+   d'émission — jamais la date d'édition du duplicata ni le total. Un document de remboursement est un
+   `avoir` ; s'il cite un autre document du même remboursement, son numéro va dans `references`. Le
+   paiement d'une facture d'un exercice clos porte `exercice` (l'année de la facture).
 4. Compléter `fx.taux` (taux de référence BCE, unités de devise pour 1 €) jusqu'à la veille pour chaque
    devise rencontrée.
 5. Réécrire le fichier **en entier** (les entrées existantes sont reprises telles quelles), avec
