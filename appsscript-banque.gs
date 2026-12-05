@@ -2,7 +2,8 @@
  * Operations01 — Banque. Lit les relevés de compte (PDF Société Générale) et les factures
  * (PDF) déjà rangés sur le Google Drive, en extrait le texte, et écrit le résultat dans
  * operations01-banque.json — fichier CRÉÉ PAR LA WEB APP (portée drive.file) ; ce script
- * écrit dedans. Aucun fichier n'est déplacé ni modifié ; les PDF ne sont que lus.
+ * écrit dedans. Les PDF ne sont que lus ; un fichier n'est déplacé que sur décision prise dans l'app
+ * (doublon à ranger, pièce à écarter : voir « rangerDecisions »), et il peut être remis en place.
  *
  * INSTALLATION (une fois) :
  *   1. script.google.com → Nouveau projet → nommer « Operations01 banque » → coller ce code.
@@ -20,6 +21,11 @@
  *     et du dossier DOSSIER_JUSTIFICATIFS_ID (sous-dossiers inclus). Trois sources y convergent :
  *     les factures rangées sur le Drive, les reçus joints aux mails (déposés par le script dans
  *     « Reçus mails ») et les factures papier, numérisées puis déposées dans ce dossier.
+ *   - Qualifications : le fichier FICHIER_QUALIFS (lecture vérifiée de chaque justificatif : nature,
+ *     émetteur, date, montant, devise, carte…) est recopié dans operations01-banque.json ; l'app s'en
+ *     sert pour le rapprochement bancaire et la recherche des doublons (voir CONTRAT-QUALIFICATIONS.md).
+ *   - Reçus contenus dans le corps d'un mail (Uber, Apple, SNCF…) : ceux que les qualifications
+ *     désignent (clé « mail:<identifiant> ») sont déposés en PDF dans « Reçus mails ».
  *   Chaque PDF n'est analysé qu'une fois (puis de nouveau s'il change). Au plus MAX_PAR_PASSAGE
  *   nouveaux fichiers par passage : le rattrapage initial se fait en plusieurs heures.
  *
@@ -27,11 +33,17 @@
  *   { version, parcouruLe, restant, comptes:[{compte,titulaire}],
  *     releves:[{ fileId, nom, url, compte, titulaire, du, au, soldeDebut, soldeFin, totalDebit, totalCredit,
  *                equilibre, ecart, ops:[{ id, date, valeur, nature, detail, montant, doute }] }],
- *     factures:[{ fileId, nom, url, dossier, date, montant, devise, montants, fournisseur, extrait }],
- *     erreurs:[{ fileId, nom, erreur }] }
+ *     factures:[{ fileId, nom, url, dossier, date, montant, devise, montants, fournisseur, extrait, mail }],
+ *     erreurs:[{ fileId, nom, erreur }],
+ *     qualifs:{ <fileId> | "mail:<idMessage>": { nature, justificatif, sens, emetteur, date, devise, ttc, … } },
+ *     fx:{ USD:{ "AAAA-MM-JJ": unités pour 1 € }, … }, cartesPerso:["1234"], qualifsLe,
+ *     ranges:{ <fileId>: { vers:"doublon"|"ecarte", de:<dossier d'origine>, le, nom, url } } }
  *   montant : négatif = débit, positif = crédit. Dates en AAAA-MM-JJ.
  */
-var VERSION = 9;
+var VERSION = 10;
+// Une facture déjà lue par cette version (ou une plus récente) n'est pas relue quand VERSION change :
+// seuls les relevés le sont. À relever seulement si la lecture des factures elle-même change.
+var VERSION_FACTURES = 9;
 var FICHIER_BANQUE = "operations01-banque.json";
 var PREFIXE_RELEVES = "releve_";
 // Dossiers de relevés (identifiants Drive : la partie après /folders/ dans l'adresse du dossier).
@@ -160,6 +172,165 @@ function importerRecusMails(data) {
   if (n) Logger.log(n + " reçu(s) de mail déposé(s) dans « " + DOSSIER_RECUS_MAILS + " ».");
   return n;
 }
+// ----------------------------------------------------------------------------
+// Qualifications : lecture vérifiée de chaque justificatif, produite hors du script (voir
+// CONTRAT-QUALIFICATIONS.md) et déposée sur le Drive sous le nom FICHIER_QUALIFS. Le script la recopie
+// dans operations01-banque.json, allégée, pour que l'app (qui ne voit que ses propres fichiers) la lise.
+// ----------------------------------------------------------------------------
+var FICHIER_QUALIFS = "choice-qualifications.json";
+var QUALIF_CHAMPS = ["nature", "justificatif", "sens", "emetteur", "destinataire", "numero", "date", "heure", "devise", "ttc", "ht", "tva", "pourboire", "pays", "paiement", "carte4", "carte_type", "objet", "autres_totaux", "confiance", "remarque", "sha", "lecture", "pieces", "mail", "depot"];
+// Le plus récent des fichiers de ce nom dont l'utilisateur est propriétaire (jamais un fichier partagé par un tiers).
+function trouverMien(nom) {
+  return avecReprise(function () {
+    var it = DriveApp.searchFiles("title = '" + String(nom).replace(/'/g, "\\'") + "' and 'me' in owners and trashed = false"), f = null;
+    while (it.hasNext()) { var x = it.next(); if (!f || x.getLastUpdated() > f.getLastUpdated()) f = x; }
+    return f;
+  }, "recherche de " + nom);
+}
+function mince(q) {
+  var o = {};
+  QUALIF_CHAMPS.forEach(function (k) {
+    var v = q[k];
+    if (v == null || v === "" || (Array.isArray(v) && !v.length)) return;
+    o[k] = k === "remarque" ? String(v).slice(0, 240) : v;
+  });
+  if (o.justificatif == null) o.justificatif = false;
+  return o;
+}
+function fusionnerQualifications(data) {
+  var f = trouverMien(FICHIER_QUALIFS);
+  if (!f) return 0;
+  var marque = f.getId() + "|" + f.getLastUpdated().toISOString() + "|" + VERSION;
+  if (data.qualifsMarque === marque && data.qualifs) return 0;
+  var q = JSON.parse(f.getBlob().getDataAsString());
+  if (!q || typeof q.qualifs !== "object") throw new Error(FICHIER_QUALIFS + " : format inattendu (champ « qualifs » absent).");
+  var out = {}, n = 0;
+  Object.keys(q.qualifs).forEach(function (k) { var v = q.qualifs[k]; if (v && typeof v === "object") { out[k] = mince(v); n++; } });
+  data.qualifs = out;
+  data.fx = (q.fx && q.fx.taux) || data.fx || {};
+  data.cartesPerso = Array.isArray(q.cartesPerso) ? q.cartesPerso.map(String) : [];
+  data.titulaires = q.titulaires && typeof q.titulaires === "object" ? q.titulaires : null;
+  data.qualifsLe = q.genereLe || "";
+  data.qualifsMarque = marque;
+  Logger.log(n + " qualification(s) recopiée(s) depuis " + FICHIER_QUALIFS + ".");
+  return n;
+}
+
+// ----------------------------------------------------------------------------
+// Reçus contenus dans le corps d'un mail (course Uber, reçu Apple, billet SNCF…) : ceux que les
+// qualifications désignent comme justificatifs (« mail:<identifiant> ») sont déposés en PDF dans
+// « Reçus mails », une seule fois, puis lus comme les autres factures. Aucun mail n'est modifié.
+// ----------------------------------------------------------------------------
+var CORPS_MAX_PAR_PASSAGE = 40;
+var CORPS_DUREE_MAX_MS = 4 * 60 * 1000;
+function echapper(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+function nomDeFichier(s) { return String(s || "").replace(/[\/\\:*?"<>|\r\n\t]+/g, " ").replace(/\s+/g, " ").trim(); }
+function sousDossierJustificatifs(nom) {
+  var parent = DriveApp.getFolderById(DOSSIER_JUSTIFICATIFS_ID), it = parent.getFolders(), cible = sansAccents(nom);
+  while (it.hasNext()) { var d = it.next(); if (sansAccents(d.getName()) === cible) return d; }
+  return parent.createFolder(nom);
+}
+function pdfDuMail(msg) {
+  var quand = Utilities.formatDate(msg.getDate(), "Europe/Paris", "dd/MM/yyyy HH:mm");
+  var entete = '<div style="font:12px Arial,Helvetica,sans-serif;color:#222;border-bottom:1px solid #999;padding:0 0 8px;margin:0 0 14px">'
+    + '<b>' + echapper(msg.getSubject()) + '</b><br>De : ' + echapper(msg.getFrom()) + '<br>À : ' + echapper(msg.getTo()) + '<br>Reçu le ' + quand + '</div>';
+  var page = function (corps) { return '<html><head><meta charset="UTF-8"></head><body>' + entete + corps + '</body></html>'; };
+  var texte = '<pre style="white-space:pre-wrap;font:12px Arial,Helvetica,sans-serif">' + echapper(msg.getPlainBody()) + '</pre>';
+  var essais = [
+    function () { return Utilities.newBlob(page(msg.getBody() || texte), "text/html", "mail.html").getAs("application/pdf"); },
+    function () { return Utilities.newBlob(page(texte), "text/html", "mail.html").getAs("application/pdf"); },
+    function () { return pdfParDocument(page(texte)); }
+  ];
+  var derniere = null;
+  for (var i = 0; i < essais.length; i++) {
+    try { var b = essais[i](); if (b && b.getBytes().length > 800) return b; } catch (e) { derniere = e; }
+  }
+  throw new Error("conversion en PDF impossible" + (derniere ? " (" + String(derniere.message || derniere) + ")" : ""));
+}
+// Secours : passage par un Google Doc temporaire (service avancé Drive, déjà utilisé pour lire les PDF).
+function pdfParDocument(html) {
+  var id = null;
+  try {
+    var blob = Utilities.newBlob(html, "text/html", "mail.html"), nom = "tmp-operations01-mail";
+    if (typeof Drive !== "undefined" && Drive.Files && Drive.Files.create) id = Drive.Files.create({ name: nom, mimeType: "application/vnd.google-apps.document" }, blob).id;
+    else if (typeof Drive !== "undefined" && Drive.Files && Drive.Files.insert) id = Drive.Files.insert({ title: nom, mimeType: "application/vnd.google-apps.document" }, blob, { convert: true }).id;
+    else throw new Error("Service « Drive API » non ajouté.");
+    return DriveApp.getFileById(id).getAs("application/pdf");
+  } finally {
+    if (id) { try { Drive.Files.remove(id); } catch (e) { try { DriveApp.getFileById(id).setTrashed(true); } catch (e2) {} } }
+  }
+}
+function deposerRecusCorps(data) {
+  if (!LIRE_MAILS || !DOSSIER_JUSTIFICATIFS_ID || !data.qualifs || typeof GmailApp === "undefined") return 0;
+  data.mailsVus = data.mailsVus || {};
+  var aFaire = Object.keys(data.qualifs).filter(function (k) {
+    var q = data.qualifs[k];
+    return k.indexOf("mail:") === 0 && q.justificatif === true && q.depot !== false && !data.mailsVus[k.slice(5) + "|corps"];
+  });
+  if (!aFaire.length) return 0;
+  var dossier = sousDossierJustificatifs(DOSSIER_RECUS_MAILS), n = 0, debut = Date.now();
+  aFaire.slice(0, CORPS_MAX_PAR_PASSAGE).forEach(function (k) {
+    if (Date.now() - debut > CORPS_DUREE_MAX_MS) return;
+    var id = k.slice(5), q = data.qualifs[k], cle = id + "|corps";
+    try {
+      var msg = GmailApp.getMessageById(id);
+      if (!msg) throw new Error("message introuvable");
+      var jour = Utilities.formatDate(msg.getDate(), "Europe/Paris", "yyyy-MM-dd");
+      var nom = nomDeFichier((q.date || jour) + " " + (q.emetteur || expediteurCourt(msg.getFrom())) + " - " + msg.getSubject()).slice(0, 120) + ".pdf";
+      var f = dossier.createFile(pdfDuMail(msg).setName(nom));
+      f.setDescription(JSON.stringify({ mail: id, de: msg.getFrom(), sujet: msg.getSubject(), date: jour, corps: true }));
+      data.mailsVus[cle] = f.getId(); n++;
+    } catch (e) { Logger.log("Reçu du mail " + id + " non déposé : " + String(e && e.message || e)); data.mailsVus[cle] = "erreur"; }
+  });
+  if (n) Logger.log(n + " reçu(s) contenu(s) dans un mail déposé(s) en PDF dans « " + DOSSIER_RECUS_MAILS + " ».");
+  return n;
+}
+
+// ----------------------------------------------------------------------------
+// Rangement décidé dans l'app (Finances → Rapprochement) : l'app écrit ses décisions dans
+// FICHIER_RANGEMENT — { ranger: { <fileId>: "doublon" | "ecarte" | "remettre" } }. Un doublon va dans
+// « Doublons », une pièce écartée dans « Écartés » (sous-dossiers du dossier Justificatifs, que le
+// script ne lit plus) ; « remettre » le replace dans son dossier d'origine. Seuls les justificatifs
+// connus du script peuvent être déplacés. Rien n'est jamais supprimé.
+// ----------------------------------------------------------------------------
+var FICHIER_RANGEMENT = "operations01-rangement.json";
+var DOSSIER_DOUBLONS = "Doublons";
+var DOSSIER_ECARTES = "Écartés";
+function estDossierRange(nom) { var n = sansAccents(nom); return n === sansAccents(DOSSIER_DOUBLONS) || n === sansAccents(DOSSIER_ECARTES); }
+function rangerDecisions(data) {
+  if (!DOSSIER_JUSTIFICATIFS_ID) return 0;
+  var f = trouverMien(FICHIER_RANGEMENT);
+  if (!f) return 0;
+  var d; try { d = JSON.parse(f.getBlob().getDataAsString() || "{}"); } catch (e) { return 0; }
+  var ranger = (d && d.ranger) || {}, n = 0;
+  data.ranges = data.ranges || {};
+  var connus = {}; (data.factures || []).forEach(function (x) { connus[x.fileId] = true; });
+  Object.keys(ranger).forEach(function (id) {
+    var veut = ranger[id], etat = data.ranges[id];
+    try {
+      if (veut === "remettre") {
+        if (!etat || !etat.vers) return;
+        var origine = etat.de ? DriveApp.getFolderById(etat.de) : DriveApp.getFolderById(DOSSIER_JUSTIFICATIFS_ID);
+        DriveApp.getFileById(id).moveTo(origine);
+        delete data.ranges[id]; n++;
+      } else if (veut === "doublon" || veut === "ecarte") {
+        if (etat && etat.vers === veut) return;
+        if (!connus[id] && !(etat && etat.vers)) return;   // seuls les justificatifs connus
+        var fichier = DriveApp.getFileById(id), ps = fichier.getParents();
+        var de = (etat && etat.de) || (ps.hasNext() ? ps.next().getId() : "");
+        fichier.moveTo(sousDossierJustificatifs(veut === "doublon" ? DOSSIER_DOUBLONS : DOSSIER_ECARTES));
+        data.ranges[id] = { vers: veut, de: de, le: new Date().toISOString(), nom: fichier.getName(), url: fichier.getUrl() };
+        n++;
+      }
+    } catch (e) {
+      Logger.log("Rangement impossible (" + id + ") : " + String(e && e.message || e));
+      data.ranges[id] = { vers: etat && etat.vers || "", de: etat && etat.de || "", erreur: String(e && e.message || e).slice(0, 160), le: new Date().toISOString(), nom: etat && etat.nom || "", url: etat && etat.url || "" };
+    }
+  });
+  if (n) Logger.log(n + " fichier(s) rangé(s) ou remis en place selon les décisions prises dans l'app.");
+  return n;
+}
+
 function rangerJustificatifs() {
   if (!DOSSIER_JUSTIFICATIFS_ID) return 0;
   var cible; try { cible = DriveApp.getFolderById(DOSSIER_JUSTIFICATIFS_ID); } catch (e) { Logger.log("Dossier des justificatifs introuvable : " + e); return 0; }
@@ -199,7 +370,10 @@ function parcourir() {
     data.releves = Array.isArray(data.releves) ? data.releves : [];
     data.factures = Array.isArray(data.factures) ? data.factures : [];
     data.erreurs = Array.isArray(data.erreurs) ? data.erreurs : [];
+    try { fusionnerQualifications(data); } catch (e) { Logger.log("Qualifications : " + String(e && e.message || e)); }
     try { importerRecusMails(data); } catch (e) { Logger.log("Reçus des mails : " + String(e && e.message || e)); }
+    try { deposerRecusCorps(data); } catch (e) { Logger.log("Reçus contenus dans les mails : " + String(e && e.message || e)); }
+    try { rangerDecisions(data); } catch (e) { Logger.log("Rangement décidé dans l'app : " + String(e && e.message || e)); }
     try { importerAlertes(data); } catch (e) { Logger.log("Alertes bancaires : " + String(e && e.message || e)); }
     // Un fichier est (re)lu s'il est nouveau, modifié, ou analysé par une version antérieure du script.
     var connus = {}, vc = {};
@@ -214,7 +388,9 @@ function parcourir() {
     // Les factures sont secondaires : si Drive refuse l'inventaire (erreur passagère), on garde
     // celles déjà connues et on passe quand même les relevés.
     var facturesOk = true, vusF = {};
-    try { listerFactures().forEach(function (f) { vusF[f.id] = true; if (connus[f.id] !== f.mt + "|" + VERSION || (estFactureClient(f.dossier) && connus[f.id] && vc[f.id] !== VERSION_CLIENTS)) aFaire.push(f); }); }
+    // Une facture n'est relue que si elle est nouvelle, modifiée, ou lue par une version antérieure à VERSION_FACTURES.
+    var factureLue = function (f) { var k = String(connus[f.id] || "").split("|"); return k[0] === f.mt && +k[1] >= VERSION_FACTURES; };
+    try { listerFactures().forEach(function (f) { vusF[f.id] = true; if (!factureLue(f) || (estFactureClient(f.dossier) && connus[f.id] && vc[f.id] !== VERSION_CLIENTS)) aFaire.push(f); }); }
     catch (e) { facturesOk = false; Logger.log("Inventaire des factures impossible ce passage (" + String(e && e.message || e) + ") : relevés seuls."); }
     // Les relevés d'abord : ce sont eux qui comptent, les factures suivent.
     // Ordre : relevés, puis factures clients, puis le reste (les plus récents d'abord).
@@ -504,7 +680,10 @@ function collecterPdf(dossier, chemin, prof, out, vus) {
     out.push(d);
   });
   var sousDossiers = avecReprise(function () { var l = [], it = dossier.getFolders(); while (it.hasNext()) l.push(it.next()); return l; }, "sous-dossiers de " + chemin);
-  sousDossiers.forEach(function (sd) { collecterPdf(sd, chemin + "/" + sd.getName(), prof + 1, out, vus); });
+  sousDossiers.forEach(function (sd) {
+    if (estDossierRange(sd.getName())) return;   // doublons rangés, pièces écartées : hors du rapprochement
+    collecterPdf(sd, chemin + "/" + sd.getName(), prof + 1, out, vus);
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -542,9 +721,14 @@ function normaliser(t) { return String(t || "").replace(/\r/g, "").replace(/ /g
 function nettoyerReleveSG(t) {
   return t
     .replace(/NB GSY[\s\S]*?Page \d+\/\d+/g, " ")
+    // En-tête répété à chaque page : « Société Générale 552 120 222 RCS Paris S.A. au capital de 924 080 290,00 Eur … Page 2/4 ».
+    // Son capital social était pris pour le montant de l'opération coupée par le saut de page.
+    .replace(/Soci[ée]t[ée] G[ée]n[ée]rale \d{3} \d{3} \d{3} RCS[\s\S]{0,600}?Page \d+\/\d+/g, " ")
     .replace(/Date Valeur Nature de l'op[ée]ration D[ée]bit Cr[ée]dit/g, " ")
     .replace(/suite >>>/g, " ")
-    .replace(/1 Depuis l'[ée]tranger[\s\S]*?(Cedex 09|CEDEX 09|contacts utiles ?»\.?)/g, " ")
+    .replace(/1 Depuis l'[ée]tranger[\s\S]*?(Cedex 09|CEDEX 09|contacts utiles ?»\.?|La d[ée]fense Cedex\.)/g, " ")
+    // Bloc adresse du titulaire, imprimé au milieu de la première opération (fenêtre de l'enveloppe).
+    .replace(/\n(?:SAS|SASU|SARL|EURL|SCI|SA|SNC) [A-Z0-9&' \-]+ \d{5} [A-Z' \-]+(?=\n)/g, "\n")
     .replace(/Votre compte est [ée]ligible[\s\S]*$/, " ");
 }
 // Détails contenant des montants qui ne sont PAS le montant de l'opération.
@@ -598,7 +782,8 @@ function parserReleveSG(texte, nomFichier) {
     var montant = etoiles.length ? etoiles[etoiles.length - 1] : montants[montants.length - 1];
     var distincts = montants.filter(function (x, j) { return montants.indexOf(x) === j; });
     var nat = nature.join(" ");
-    var credit = /RECU|REMISE|VERSEMENT|REMBOURSEMENT|ANNUL|REGUL|CREDIT/.test(nat.toUpperCase()) && !/EMIS/.test(nat.toUpperCase());
+    // « VIR INST RE » : virement instantané reçu (le texte colle souvent les mots : « VIRINSTRE680… »).
+    var credit = /RECU|REMISE|VERSEMENT|REMBOURSEMENT|ANNUL|REGUL|CREDIT|VIR ?INST ?RE(?![A-Z])/.test(nat.toUpperCase()) && !/EMIS/.test(nat.toUpperCase());
     n++;
     r.ops.push({
       id: (r.compte || "?") + "-" + s.date + "-" + String(montant.toFixed(2)) + "-" + n,
@@ -632,7 +817,7 @@ function parserReleveSG(texte, nomFichier) {
 // ----------------------------------------------------------------------------
 // Relevé Crédit Mutuel (Eurocompte Pro), tel que Google convertit le PDF en texte.
 // Deux mises en page cohabitent, parfois dans le même relevé :
-//   - « en lignes » : « date  date valeur  libellé  montant  [commerçant CARTE 8519] », le
+//   - « en lignes » : « date  date valeur  libellé  montant  [commerçant CARTE 1234] », le
 //     commerçant pouvant être rejeté à la ligne suivante ;
 //   - « en colonnes » : les dates d'un bloc sur quelques lignes (colonne date puis colonne
 //     date valeur), puis les libellés (un ou deux lignes par opération), puis les montants

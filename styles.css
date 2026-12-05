@@ -942,3 +942,57 @@ label.field.inline-check > span { margin-bottom: 0; }
 /* v166 : bouton Supprimer d'un mail (À traiter) */
 .btn.ev-trash { color: #c0392b; }
 .btn.ev-trash:hover { background: rgba(192,57,43,.08); }
+
+/* v168 : Finances → Rapprochement */
+.rap-head { padding: 16px 18px; }
+.rap-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.rap-kpi-n { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.rap-kpi-l { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rap-bar { display: flex; align-items: center; gap: 12px; margin: 0 2px 10px; font-size: 13px; }
+.rap-note { font-size: 13px; margin: -2px 2px 8px; }
+.rap-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.rap-table th { text-align: left; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); font-weight: 600; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.rap-table th.num { text-align: right; }
+.rap-table td { padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.rap-table tr:last-child td { border-bottom: 0; }
+.rap-act { text-align: right; white-space: nowrap; }
+.rap-act .btn + .btn { margin-left: 4px; }
+.rap-prop { margin-bottom: 10px; }
+.rap-prop .tx-cand { margin-top: 8px; margin-bottom: 0; }
+.rap-click { cursor: pointer; border-radius: 8px; }
+.rap-click + .rap-click { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); border-radius: 0; }
+.rap-file { padding: 3px 0; font-size: 14px; overflow-wrap: anywhere; }
+.rap-file a, .rap-table td > a { color: inherit; text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.rap-file a:hover, .rap-table td > a:hover { color: var(--primary); text-decoration-color: currentColor; }
+.rap-file .tx-badge { margin-right: 4px; }
+.tx-cand > .grow, .rap-bar > .grow { flex: 1; min-width: 0; }
+.rap-bar .btn { flex-shrink: 0; white-space: nowrap; }
+.rap-choix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+.rap-choix .field { margin: 0; }
+.rap-alerte { border: 1px solid #f0b3b3; margin-bottom: 10px; font-size: 14px; }
+.rap-kv { width: 100%; border-collapse: collapse; font-size: 13px; }
+.rap-kv td { padding: 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.rap-kv td:first-child { width: 110px; padding-right: 10px; }
+@media (max-width: 720px) {
+  .rap-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .rap-kpi-n { font-size: 22px; }
+  .rap-m { display: none; }
+  .rap-bar { flex-direction: column; align-items: stretch; }
+  .rap-choix { grid-template-columns: 1fr; }
+  /* Sur téléphone, chaque ligne devient une fiche : date, pièce et montant en tête, opération dessous, boutons en pied. */
+  .rap-table, .rap-table tbody { display: block; }
+  .rap-table thead { display: none; }
+  .rap-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; row-gap: 3px; padding: 11px 12px; border-bottom: 1px solid var(--line); }
+  .rap-table tr:last-child { border-bottom: 0; }
+  .rap-table td { display: block; padding: 0; border: 0; min-width: 0; }
+  .rap-table td.tx-date { grid-column: 1; grid-row: 1; font-size: 12px; color: var(--muted); }
+  .rap-table td.rap-main { grid-column: 1; grid-row: 2; }
+  .rap-table td.tx-amount { grid-column: 2; grid-row: 1 / span 2; align-self: center; text-align: right; white-space: nowrap; }
+  .rap-table td.rap-op { grid-column: 1 / -1; margin-top: 5px; padding: 8px 10px; background: var(--bg); border-radius: 10px; }
+  .rap-table td.rap-m { display: none; }
+  .rap-table td.rap-act { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 7px; white-space: normal; }
+  .rap-table td.rap-act:empty { display: none; }
+  .rap-table td.rap-act .btn { flex: 1; margin: 0; justify-content: center; text-align: center; }
+  .rap-prop .inline { flex-wrap: wrap; }
+}
+@media (prefers-color-scheme: dark) { .rap-alerte { border-color: #7a3b3b; } }

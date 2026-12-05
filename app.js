@@ -39,14 +39,14 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v167";
+const APP_VERSION = "v168";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
 let state = load();
 
 function blankState() {
-  return { companies: [], contacts: [], categories: [], invoices: [], missions: [], tasks: [], actions: [], rendezvous: [], recurrences: [], slots: [], accounts: [], ccaMovements: [], salaries: [], journalEntries: [], pushSubscriptions: [], recordings: [], lexique: [], leave: defaultLeave(), readerOrder: [], readerCurrent: null, pdfOrder: [], pdfCurrent: null, mailboxes: [], mailLinks: {}, notifs: [], notifSeen: {}, evSteps: {}, evEdits: {}, evDecisions: {}, evClassement: {}, evLearn: {}, evRequests: {}, bankRules: [], bankMap: {}, bankSkip: {}, vipSenders: [], budgets: [], pipelines: [], deals: [], contactIgnore: {}, updatedAt: 0 };
+  return { companies: [], contacts: [], categories: [], invoices: [], missions: [], tasks: [], actions: [], rendezvous: [], recurrences: [], slots: [], accounts: [], ccaMovements: [], salaries: [], journalEntries: [], pushSubscriptions: [], recordings: [], lexique: [], leave: defaultLeave(), readerOrder: [], readerCurrent: null, pdfOrder: [], pdfCurrent: null, mailboxes: [], mailLinks: {}, notifs: [], notifSeen: {}, evSteps: {}, evEdits: {}, evDecisions: {}, evClassement: {}, evLearn: {}, evRequests: {}, bankRules: [], bankMap: {}, bankSkip: {}, rapDecisions: {}, vipSenders: [], budgets: [], pipelines: [], deals: [], contactIgnore: {}, updatedAt: 0 };
 }
 function load() {
   try {
@@ -113,7 +113,7 @@ function applyLexique(text, entries) {
 }
 const SYNC_COLLECTIONS = ["companies", "contacts", "categories", "invoices", "missions", "tasks", "actions", "rendezvous", "recurrences", "slots", "accounts", "ccaMovements", "salaries", "mailboxes", "notifs", "bankRules", "vipSenders", "budgets", "pipelines", "deals", "journalEntries", "pushSubscriptions", "recordings", "lexique"];
 const SYNC_NESTED = { missions: "entries" };
-const SYNC_MAPS = ["mailLinks", "notifSeen", "evSteps", "evEdits", "evDecisions", "evClassement", "evLearn", "evRequests", "evRequested", "livraisonsVues", "bankMap", "bankSkip", "contactIgnore"];
+const SYNC_MAPS = ["mailLinks", "notifSeen", "evSteps", "evEdits", "evDecisions", "evClassement", "evLearn", "evRequests", "evRequested", "livraisonsVues", "bankMap", "bankSkip", "contactIgnore", "rapDecisions"];
 const sigOf = (r) => JSON.stringify(r, (k, v) => (k === "_t" ? undefined : v));
 let syncBase = (() => { try { const r = localStorage.getItem(BASE_KEY); return r ? JSON.parse(r) : null; } catch (e) { return null; } })();
 function setSyncBase(obj) {
@@ -5011,10 +5011,12 @@ function renderCompanyDetail(id) {
 let financeTab = "transactions";
 function renderFinances() {
   if (view.detailId) return renderInvoiceDetail(view.detailId);
-  const tabs = [["transactions", "Transactions"], ["tableau", "Tableau de bord"], ["factures", "Factures"], ["cdr", "Compte de résultat"], ["tva", "TVA"], ["apayer", "À payer"], ["budget", "Budget"], ["tresorerie", "Trésorerie"], ["cca", "Compte courant d'associé"], ["salaires", "Salaires"], ["categories", "Catégories"], ["recurrences", "Récurrences"], ["banque", "Banque"]]
+  const rapN = rapCache && rapCache.res ? rapEnAttente() : 0;   // pastille : rapprochements certains en attente (si déjà calculés)
+  const tabs = [["transactions", "Transactions"], ["rapprochement", "Rapprochement" + (rapN ? ` <span class="pm-tag">${rapN}</span>` : "")], ["tableau", "Tableau de bord"], ["factures", "Factures"], ["cdr", "Compte de résultat"], ["tva", "TVA"], ["apayer", "À payer"], ["budget", "Budget"], ["tresorerie", "Trésorerie"], ["cca", "Compte courant d'associé"], ["salaires", "Salaires"], ["categories", "Catégories"], ["recurrences", "Récurrences"], ["banque", "Banque"]]
     .map(([id, lbl]) => `<button class="chip ${financeTab === id ? "active" : ""}" data-ftab="${id}">${lbl}</button>`).join("");
   let body = "";
   if (financeTab === "transactions") body = financeTransactions();
+  else if (financeTab === "rapprochement") body = financeRapprochement();
   else if (financeTab === "factures") body = financeFactures();
   else if (financeTab === "tableau") body = financeDashboard();
   else if (financeTab === "cdr") body = financeCDR();
@@ -5384,6 +5386,7 @@ function renderInvoiceDetail(id) {
       <label class="field"><span>Montant HT (€)</span><input type="number" data-bind="invoices|${v.id}|amount" value="${v.amount || 0}"/></label>
       <label class="field"><span>TVA (%)</span><input type="number" data-bind="invoices|${v.id}|vatRate" value="${v.vatRate == null ? 20 : v.vatRate}"/></label>
       <div class="inline" style="margin:6px 0"><span class="grow muted">Montant TTC</span><strong>${euros(invTTC(v))}</strong></div>
+      ${v.fx && v.fx.devise && v.fx.montant != null ? `<div class="inline" style="margin:6px 0;gap:10px"><span class="grow muted">Montant d'origine</span><span style="text-align:right">${esc(rapMontant(v.fx.montant, v.fx.devise))}<span class="muted" style="font-size:13px"> · 1 € = ${esc(String(v.fx.taux).replace(".", ","))} ${esc(v.fx.devise)} (${v.fx.source === "BCE" ? "cours BCE" + (v.fx.dateTaux ? " du " + esc(fmtDate(v.fx.dateTaux)) : "") : "cours de la banque"})</span></span></div>` : ""}
       <label class="field"><span>Catégorie</span><select data-bind="invoices|${v.id}|categoryName">${catOpts}</select></label>
       <label class="field"><span>Société</span>${companySelect(`invoices|${v.id}|companyId`, v.companyId)}</label>
       <label class="field"><span>Tiers</span><select data-bind="invoices|${v.id}|contactId">${ctOpts}</select></label>
@@ -5638,7 +5641,7 @@ function doBankImport() {
 // opérations en écritures, catégorisation par règles, rapprochement avec les factures, alertes.
 let banqueStore = null, banqueLoading = false, banqueError = "", banqueLoadedAt = 0;
 const banqueOpen = {};   // relevé (fileId) déplié
-const banqueVisible = () => view.section === "finances" && (financeTab === "banque" || financeTab === "import" || financeTab === "transactions") && !view.detailId;
+const banqueVisible = () => view.section === "finances" && (financeTab === "banque" || financeTab === "import" || financeTab === "transactions" || financeTab === "rapprochement") && !view.detailId;
 async function loadBanque(force) {
   if (!(window.DriveSync && DriveSync.readBanque && DriveSync.isConnected()) || banqueLoading) return;
   if (!force && banqueStore && Date.now() - banqueLoadedAt < 60000) return;
@@ -8136,6 +8139,7 @@ function wire() {
   c.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => go(b.dataset.go));
   wireBanque(c);
   wireTransactions(c);
+  wireRapprochement(c);
   // pilotage
   const py = c.querySelector("[data-period-year]"); if (py) py.onchange = () => { cdrPeriod.year = Number(py.value) || 0; if (!cdrPeriod.year) cdrPeriod.month = 0; render(); };
   const pm = c.querySelector("[data-period-month]"); if (pm) pm.onchange = () => { cdrPeriod.month = Number(pm.value) || 0; render(); };

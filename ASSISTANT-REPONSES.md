@@ -570,3 +570,29 @@ même POST que le brief ou les estimations. L'app affiche ⏳ tant qu'aucune con
 - `evLearn.senderDossier[expediteur] = dossier` : dossier choisi par expéditeur. À réutiliser pour proposer
   le dossier dans `proposition.dossier` des prochains événements du même expéditeur (l'app le
   présélectionnera).
+
+## 12. Justificatifs : tenir la lecture à jour pour le rapprochement bancaire (v168, banque v10)
+
+Le rapprochement (Finances → Rapprochement) s'appuie sur `choice-qualifications.json`, la lecture
+vérifiée de chaque justificatif. Son format et ses règles sont dans `CONTRAT-QUALIFICATIONS.md`. Ce
+fichier ne vit que sur le Drive : il n'entre jamais dans ce dépôt, ni dans un journal, ni dans un
+message.
+
+Ce que le Mac mini fait, une fois par jour (heure creuse, traitement par lots) :
+
+1. Lire `operations01-banque.json` : les factures sans entrée dans `qualifs` (ni par leur identifiant
+   Drive, ni par `mail:<identifiant du message>`) sont les pièces à lire. L'app les compte comme
+   « pièces récentes pas encore lues ».
+2. Chercher dans les boîtes mail les reçus arrivés depuis la dernière lecture : pièces jointes (déjà
+   déposées dans `Justificatifs/Reçus mails` par le script banque) et reçus qui n'existent que dans le
+   corps du message (clé `mail:<identifiant>`).
+3. Lire chaque pièce selon le contrat — rien n'est déduit, tout champ absent vaut `null` — puis relire
+   de façon indépendante, et trancher tout désaccord en rouvrant la pièce.
+4. Compléter `fx.taux` (taux de référence BCE, unités de devise pour 1 €) jusqu'à la veille pour chaque
+   devise rencontrée.
+5. Réécrire le fichier **en entier** (les entrées existantes sont reprises telles quelles), avec
+   `genereLe` à la date du jour. Le script banque le recopie à son passage suivant.
+
+Le Mac mini ne pose aucun lien, ne range aucun fichier et ne crée aucune écriture : ces décisions
+se prennent dans l'app, d'un clic. Il ne déplace jamais un justificatif ; seul le script banque le
+fait, sur une demande écrite par l'app dans `operations01-rangement.json`.

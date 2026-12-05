@@ -63,6 +63,9 @@ dépôts, deux commits. GitHub Pages publie l'app, le Mac mini publie les `.gs`.
 | `manifest.webmanifest` | Déclare l'app à Chrome (nom, icônes, mode plein écran) → rend l'app **installable** |
 | `service-worker.js` | Met l'app en cache → **fonctionnement hors ligne** |
 | `icons/` | Icônes de l'application |
+| `rapprochement.js` | Moteur du rapprochement bancaire : pur calcul, sans réseau ni affichage (testable seul) |
+| `rapprochement-ui.js` | Écran Finances → Rapprochement |
+| `CONTRAT-QUALIFICATIONS.md` | Format du fichier de lecture des justificatifs (`choice-qualifications.json`) |
 
 ## Comment l'INSTALLER via Chrome
 
@@ -161,6 +164,44 @@ le compte perso gy.arbia@gmail.com reçoit aussi les mails Outlook, transférés
 iMessage, WhatsApp, confirmations envoyées au relais v25) qui l'applique puis confirme. Sous « Traité le … », la ligne
 affiche le dossier choisi avec ⏳ en attendant, ✓ une fois appliqué, ou l'erreur. Les décisions sont
 oubliées après 30 jours.
+
+## Rapprochement bancaire (Finances → Rapprochement) (v168, banque v10)
+
+L'onglet confronte **toutes les pièces** (Drive et mails) à **toutes les opérations** des relevés lus.
+Il s'appuie sur la lecture vérifiée de chaque justificatif (`choice-qualifications.json`, voir
+`CONTRAT-QUALIFICATIONS.md`), que le script banque recopie dans `operations01-banque.json`. Le calcul
+est fait dans le navigateur par `rapprochement.js`. **Rien n'est écrit sans un clic.**
+
+- **À valider** : les liens certains — montant identique au centime dans la devise du paiement
+  (le relevé donne le montant d'origine des achats en USD, SGD, ZAR…), date concordante, et aucune
+  autre pièce ni opération pour prétendre au même lien. « Appliquer » ou « Tout appliquer » pose la
+  pièce sur l'écriture (créée si l'opération n'était pas importée). Un paiement groupé (« 3 PAIEMENTS
+  COFIROUTE ») reçoit ses trois tickets d'un coup. Pour un achat en devise, l'écriture garde le
+  montant d'origine et le cours de la banque.
+- **À confirmer** : les propositions où un doute subsiste (date éloignée, pourboire, conversion), et
+  les **pièces jointes à vérifier** — une transaction qui porte déjà une pièce dont le montant ne
+  correspond pas au débit. L'app montre la pièce qui correspond et propose de remplacer.
+- **Doublons** : les **dépenses saisies deux fois** (une écriture saisie à la main et la même
+  opération importée du relevé : « Fusionner » garde l'écriture saisie et lui rattache l'opération) ;
+  les pièces qui se ressemblent sans rien pour trancher (une question par cas) ; les **copies d'une
+  même pièce**, que le script range dans `Justificatifs/Doublons` sur demande (rien n'est supprimé,
+  « Remettre » les replace).
+- **Payées personnellement** : pièces réglées avec une carte personnelle ou en espèces, ou sans aucun
+  débit sur les comptes. « Compte courant » crée l'écriture au nom de l'associé, convertie au cours
+  BCE du jour du paiement si la pièce est en devise ; « Personnel » l'écarte. Les virements entre la
+  société et l'associé y sont proposés comme remboursement ou apport en compte courant.
+- **Opérations sans pièce** et **Autres pièces** (en attente du prochain relevé, antérieures aux
+  relevés, au nom d'un tiers, illisibles…).
+
+Les décisions (liens refusés, doublons confirmés ou écartés, rangements) sont dans
+`state.rapDecisions`, synchronisées entre appareils. Les demandes de rangement sont écrites dans
+`operations01-rangement.json`, lu par le script banque : il ne déplace un fichier que sur une décision
+prise dans l'app, et note ce qu'il a fait dans `ranges`.
+
+**Script banque v10** (aucune nouvelle autorisation) : recopie les lectures, dépose en PDF dans
+`Justificatifs/Reçus mails` les reçus qui n'existent que dans le corps d'un mail, range les copies
+demandées dans `Justificatifs/Doublons` (ou `Écartés`), et ne relit que les factures nouvelles ou
+modifiées.
 
 ## Transactions : la vue façon Pennylane (Finances → Transactions)
 

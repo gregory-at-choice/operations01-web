@@ -521,6 +521,17 @@
     }
     try { const j = JSON.parse(await download(f.id)); j._fileId = f.id; j._modifiedTime = f.modifiedTime; return j; } catch (e) { return null; }
   }
+  // Rangement décidé dans Finances → Rapprochement (doublons à ranger, pièces à remettre) : fichier
+  // créé par l'app, lu par le script banque, qui déplace les fichiers à son prochain passage.
+  const RANGEMENT_FILE = "operations01-rangement.json";
+  let rangementId = null;
+  async function writeRangement(data) {
+    if (!accessToken) throw new Error("Drive non connecté");
+    const content = JSON.stringify(data);
+    if (!rangementId) { const f = await findByName(RANGEMENT_FILE); rangementId = f ? f.id : null; }
+    if (!rangementId) { const c = await createNamed(RANGEMENT_FILE, content); rangementId = c && c.id; return c; }
+    return updateFile(rangementId, content);
+  }
 
   // ---- Agenda Google (lecture seule) -------------------------------------
   // Les occurrences des séries sont dépliées (singleEvents) pour que chaque
@@ -1221,7 +1232,7 @@
     fileModifiedTime,
     readAssistant,
     writeAssistant,
-    readBanque,
+    readBanque, writeRangement,
     listEvents,
     listCalendars,
     calendars: () => calList,
