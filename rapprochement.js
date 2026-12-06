@@ -5,6 +5,9 @@
 // Règle d'or : un lien n'est « certain » que si le montant est identique au centime (dans la devise
 // du paiement), la date concorde et aucune autre pièce ni opération ne peut prétendre au même lien.
 // Tout le reste est proposé, jamais appliqué.
+// Règle du compte courant d'associé : une dépense payée dont le débit ne figure sur aucun relevé de la société
+// (Crédit Mutuel, Société Générale) a été réglée personnellement. Elle ne vaut que si les relevés de tous les
+// comptes couvrent la date de la pièce, et si aucun débit du même commerçant n'y traîne sans pièce.
 (function (root, factory) {
   if (typeof module === "object" && module.exports) module.exports = factory();
   else root.Rapprochement = factory();
@@ -15,6 +18,11 @@
   const egal = (a, b) => a != null && b != null && cents(a) === cents(b);
   const jours = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / JOUR);   // a − b
   const plusJours = (d, n) => new Date(Date.parse(d) + n * JOUR).toISOString().slice(0, 10);
+  // Délai, en jours, entre la date d'une pièce et son débit au relevé : jusqu'à 3 jours d'écart entre la pièce et
+  // l'achat, puis jusqu'à 5 jours avant que la banque ne débite la carte.
+  const DELAI = 8;
+  const BANQUES = { SG: "Société Générale", CM: "Crédit Mutuel" };
+  const virgule = (x) => Math.abs(Number(x)).toFixed(2).replace(".", ",");
   const norm = (s) => String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z0-9]+/g, " ").trim();
   const VIDES = new Set(("PAIEMENT PAIEMENTS CARTE FACTURE FACTURES INVOICE RECU RECEIPT TICKET FRANCE PARIS SARL SASU EURL SOCIETE GROUPE GROUP INTERNATIONAL SERVICE SERVICES COMMERCE ELECTRONIQUE AEROPORT AIRPORT GARE SAINT PIERRE TOURS BLOIS HTTP HTTPS HELP POUR CPTE MOTIF MANDAT PRELEVEMENT EUROPEEN VIREMENT RESTAURANT HOTEL HOTELS STATION RELAIS").split(" "));
   const mots = (s) => norm(s).split(" ").filter((w) => w.length >= 4 && !VIDES.has(w) && !/^\d+$/.test(w));
@@ -321,9 +329,23 @@
     });
     // Couverture des relevés : du premier jour lu au dernier jour commun à tous les comptes.
     const parCompte = {};
-    (entree.releves || []).forEach((r) => { if (!r.compte || !r.du || !r.au) return; const c = (parCompte[r.compte] = parCompte[r.compte] || { du: r.du, au: r.au, banque: r.banque || "" }); if (r.du < c.du) c.du = r.du; if (r.au > c.au) c.au = r.au; });
+    (entree.releves || []).forEach((r) => { if (!r.compte || !r.du || !r.au) return; const c = (parCompte[r.compte] = parCompte[r.compte] || { du: r.du, au: r.au, banque: r.banque || "", periodes: [] }); if (r.du < c.du) c.du = r.du; if (r.au > c.au) c.au = r.au; c.periodes.push(r); });
     const cs = Object.keys(parCompte).map((k) => parCompte[k]);
     const couverture = cs.length ? { du: cs.map((c) => c.du).sort()[0], au: cs.map((c) => c.au).sort()[0] } : null;
+    // Relevés manquants : jours qu'aucun relevé d'un compte ne couvre, du début de la période à son dernier relevé
+    // (quelques jours d'écart entre deux relevés ne sont qu'un week-end). Tant qu'un relevé manque, on ne peut pas dire
+    // qu'un paiement n'y figure pas. Un compte ouvert en cours de période (premier relevé parti d'un solde nul) n'a rien avant.
+    const trous = [];
+    Object.keys(parCompte).forEach((k) => {
+      const c = parCompte[k], L = c.periodes.slice().sort((a, b) => String(a.du).localeCompare(String(b.du)));
+      if (jours(L[0].du, couverture.du) > 5 && !(L[0].soldeDebut != null && !cents(L[0].soldeDebut))) trous.push({ compte: k, banque: c.banque, du: couverture.du, au: plusJours(L[0].du, -1) });
+      let fin = L[0].au;
+      L.slice(1).forEach((r) => { if (jours(r.du, fin) > 5) trous.push({ compte: k, banque: c.banque, du: plusJours(fin, 1), au: plusJours(r.du, -1) }); if (r.au > fin) fin = r.au; });
+    });
+    const trouDe = (d) => trous.find((t) => d <= t.au && plusJours(d, DELAI) >= t.du) || null;
+    const nomBanque = (b) => BANQUES[b] || b || "";
+    const lues = cs.map((c) => nomBanque(c.banque)).filter((b, i, a) => b && a.indexOf(b) === i).sort();
+    const surReleves = lues.length ? "sur les relevés " + lues.join(" et ") : "sur les comptes de la société";
     ops.forEach((o) => { if (!o.banque && parCompte[o.compte]) o.banque = parCompte[o.compte].banque; });
 
     const ordre = ordreGarde(utilises);
@@ -468,8 +490,9 @@
     });
 
     // Pièce sans lien dont le montant et la date désignent une opération déjà prise par une autre pièce (dans ce
-    // calcul ou par une écriture) : le même achat (un reçu puis sa facture) ou un autre paiement. À l'utilisateur
-    // de le dire ; d'ici là elle n'est comptée ni comme rapprochée ni comme payée personnellement.
+    // calcul ou par une écriture) : le même achat (un reçu puis sa facture, le ticket de l'horodateur puis le reçu
+    // de carte) ou un autre paiement. À l'utilisateur de le dire ; d'ici là elle n'est comptée ni comme rapprochée
+    // ni comme payée personnellement — que les noms concordent ou non : le débit figure au relevé.
     const tenuPar = {};
     certains.forEach((c) => (tenuPar[c.o.id] = c.u)); groupesOp.forEach((g) => (tenuPar[g.o.id] = g.unites[0]));
     Object.keys(plus).forEach((id) => plus[id].forEach((x) => (tenuPar[x.o.id] = uniteParId[id])));
@@ -478,11 +501,16 @@
     const dejaDe = (u) => {
       if (!(u.id in memoDeja)) memoDeja[u.id] = prises.map((o) => candidat(u, o)).filter((c) => {
         if (!c) return false; const t = tenuPar[c.o.id];
-        if (t === u || (t && pasDoublon[paire(u.principal.id, t.principal.id)])) return false;
-        return c.nom || !!(t && memeNom(u.noms, t.noms));
+        return !(t === u || (t && pasDoublon[paire(u.principal.id, t.principal.id)]));
       }).sort((a, b) => b.score - a.score)[0] || null;
       return memoDeja[u.id];
     };
+
+    // Débit sans pièce du même commerçant, aux mêmes dates mais d'un autre montant (deux tickets pour un seul débit,
+    // pourboire, frais) : l'achat figure peut-être au relevé. Dans le doute, la pièce n'est pas dite payée personnellement.
+    const voisine = (u) => libres.filter((o) => !prisO.has(o.id) && !u.refusOps.has(o.id) && o.n === 1 && (u.avoir ? o.montant > 0 : o.montant < 0) && (memeNom(u.noms, o.nom) || memeNom(u.noms, o.hay))
+      && u.dates.some((d) => { const dj = jours(o.type === "carte" ? o.tdate : o.date, d); return o.type === "carte" ? Math.abs(dj) <= 3 : dj >= -3 && dj <= 10; }))
+      .sort((a, b) => Math.abs(cents(a.montant) - cents(u.total.montant)) - Math.abs(cents(b.montant) - cents(u.total.montant)) || String(a.id).localeCompare(String(b.id)))[0] || null;
 
     // 5. Statut de chaque unité
     const propDe = {}; propositions.forEach((p) => (propDe[p.u.id] = p));
@@ -507,18 +535,25 @@
       }
       else if (cca === false) { r.statut = "ecarte"; }
       else if (propDe[u.id]) { r.statut = "propose"; r.candidats = propDe[u.id].candidats.map((x) => ({ opId: x.o.id, raison: x.raison, force: x.force, conversion: x.conversion || null })); }
-      else if (couverture && u.date > plusJours(couverture.au, -5)) { r.statut = "attente"; r.raison = "Postérieure au dernier relevé lu (" + couverture.au + ")"; }
+      else if (couverture && u.date > plusJours(couverture.au, -DELAI)) { r.statut = "attente"; r.raison = "Postérieure au dernier relevé lu (" + couverture.au + ")"; }
       else if (couverture && u.date < couverture.du) { r.statut = "anterieur"; r.raison = "Antérieure au premier relevé lu (" + couverture.du + ")"; }
       else if (dejaDe(u)) { const c = dejaDe(u), t = tenuPar[c.o.id]; r.statut = "deja"; r.opId = c.o.id; if (t) r.avec = t.id; r.raison = "Une seule opération de ce montant sur les comptes, et elle est déjà justifiée par une autre pièce"; }
+      else if (trouDe(u.date)) { const t = trouDe(u.date); r.statut = "attente"; r.manque = t; r.raison = "Relevé " + nomBanque(t.banque) + " manquant du " + t.du + " au " + t.au; }
       else {
         const k = u.carte4, connue = k && cartes[k] && cartes[k].n > 0 && !cartesPerso.has(k);
+        // La règle : payée, et absente des relevés de la société → réglée personnellement (compte courant d'associé).
+        const absente = () => {
+          const o = voisine(u); r.statut = "cca"; r.sur = !o;
+          if (o) { r.voisine = o.id; r.raison = "Le relevé " + nomBanque(o.banque) + " porte un débit de " + virgule(o.montant) + " € du même commerçant le " + (o.type === "carte" ? o.tdate : o.date) + " : même achat ?"; }
+          else r.raison = (k ? "Carte ••" + k + " : aucun débit" : "Aucun débit") + " de ce montant " + surReleves;
+        };
         if (connue) { r.statut = "introuvable"; r.raison = "Payée avec la carte ••" + k + " de la société, mais aucune opération au même montant : à vérifier"; }
         else if (u.paiement === "especes") { r.statut = "cca"; r.sur = true; r.raison = "Payée en espèces"; }
         else if (k && cartesPerso.has(k)) { r.statut = "cca"; r.sur = true; r.raison = "Payée avec la carte personnelle ••" + k; }
         else if (u.amex && !amexSociete) { r.statut = "cca"; r.sur = true; r.raison = "Payée par carte American Express" + (k ? " ••" + k : "") + " : les comptes de la société n'en ont pas"; }
-        else if (k) { r.statut = "cca"; r.sur = false; r.raison = "Carte ••" + k + " inconnue des comptes de la société"; }
+        else if (k) absente();
         else if (u.principal.nature === "facture" && (u.paiement === "inconnu" || u.paiement === "virement" || u.paiement === "prelevement" || u.paiement === "cheque")) { r.statut = "sans_paiement"; r.raison = "Aucun paiement trouvé sur les comptes de la société"; }
-        else { r.statut = "cca"; r.sur = false; r.raison = "Aucun débit correspondant sur les comptes de la société"; }
+        else absente();
       }
       // Paiement, cette année, d'une facture d'un exercice déjà clos : elle a pu entrer dans le compte courant de cet exercice.
       const ex = Number((u.membres.find((m) => m.exercice) || {}).exercice) || 0;
@@ -539,7 +574,7 @@
     function deduire() {
       const out = {}; if (deduits) return out;
       const cle = (a, b) => [a, b].sort().join("|");
-      const dansReleves = (u) => couverture && u.date && u.date >= couverture.du && u.date <= plusJours(couverture.au, -5);
+      const dansReleves = (u) => couverture && u.date && u.date >= couverture.du && u.date <= plusJours(couverture.au, -DELAI) && !trouDe(u.date);
       const opsDe = (u) => Array.from(new Set(paires.filter((c) => c.u.id === u.id && !c.groupe).map((c) => c.o.id)));
       dd.voisins.forEach((v) => {
         const A = uniteDe[v[0]], B = uniteDe[v[1]]; if (!A || !B || A === B) return;
@@ -554,9 +589,9 @@
     // Même achat ? La pièce et celle qui tient l'opération viennent du même commerçant, à quelques jours d'écart.
     const doutesAchat = [];
     resultat.forEach((r) => {
-      if (r.statut !== "deja" || !r.avec) return; const u = uniteParId[r.id], t = uniteParId[r.avec]; if (!u || !t || !memeNom(u.noms, t.noms)) return;
+      if (r.statut !== "deja" || !r.avec) return; const u = uniteParId[r.id], t = uniteParId[r.avec]; if (!u || !t) return;
       const ecart = Math.min.apply(null, [].concat.apply([], u.dates.map((a) => t.dates.map((b) => Math.abs(jours(a, b))))));
-      if (ecart <= 15) doutesAchat.push({ a: u.principal.id, b: t.principal.id, type: "achat", raison: "Même achat ? Une seule opération de ce montant sur les comptes de la société" });
+      if (ecart <= (memeNom(u.noms, t.noms) ? 15 : 1)) doutesAchat.push({ a: u.principal.id, b: t.principal.id, type: "achat", raison: "Même achat ? Une seule opération de ce montant sur les comptes de la société" });
     });
     // Copies à ranger. Un fichier qui contient plusieurs pièces n'est une copie que s'il est identique au fichier
     // gardé, ou si chacune de ses pièces a son double, gardé, dans un autre fichier : le ranger ne doit rien faire perdre.
@@ -570,14 +605,19 @@
       if (!autres.length || vuesCopies.has(k)) return;
       vuesCopies.add(k); copies.push({ garder: c.garder.fileId, autres, sur: c.sur, identiques: c.identiques, raison: c.identiques ? "Même fichier" : c.raison });
     }));
+    // Deux pièces qui se ressemblent sans rien pour trancher : tant que le doute n'est pas levé, aucune des deux
+    // n'est passée d'office en compte courant — la même dépense y entrerait deux fois.
+    const doutes = grappes(dd.doutes.concat(doutesAchat), uniteDe), resParId = {};
+    resultat.forEach((r) => (resParId[r.id] = r));
+    doutes.forEach((g) => g.unites.forEach((id) => { const r = resParId[id]; if (r && r.statut === "cca" && r.sur) { r.sur = false; r.doublon = true; r.raison = "Ressemble à une autre pièce : dis d'abord, dans Doublons, si c'est le même achat"; } }));
     return {
-      couverture, cartes, unites: resultat, frais, opsSansPiece, liens, ecrituresDoubles: dbl,
+      couverture, trous, cartes, unites: resultat, frais, opsSansPiece, liens, ecrituresDoubles: dbl,
       // Doublons : copies d'une même pièce — on en garde une, les autres peuvent être rangées à part.
       doublons: copies,
       // Achats documentés par plusieurs pièces différentes (facture + reçu, note + ticket de carte, détail d'une facture) : tout est gardé.
       achats: groupes.filter((g) => g.types.some((t) => t === "achat" || t === "detail")).map((g) => ({ principal: g.garder.fileId, fichiers: g.membres.map((m) => m.fileId).filter((f, i, a) => a.indexOf(f) === i), raison: (g.liens.find((l) => l.type === "achat" || l.type === "detail") || {}).raison || "" })),
       // Pièces qui se ressemblent sans rien pour trancher (ni numéro ni heure) : à confirmer par l'utilisateur.
-      doutes: grappes(dd.doutes.concat(doutesAchat), uniteDe),
+      doutes,
       deduits: deduire(),
       nombres: compter(resultat),
     };
@@ -605,5 +645,5 @@
     if (out.length > 1 && out.every((s) => s.map((u) => cents(u.total.montant)).sort().join() === out[0].map((u) => cents(u.total.montant)).sort().join())) return [out[0]];
     return out;
   }
-  return { calculer, lireOp, taux, enEuros, memeNom, titulaire, reglesTitulaires, pieces, doublons, doubles, idDrive, VERSION: 3 };
+  return { calculer, lireOp, taux, enEuros, memeNom, titulaire, reglesTitulaires, pieces, doublons, doubles, idDrive, VERSION: 4 };
 });

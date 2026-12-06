@@ -34,7 +34,7 @@ const RAP_BANQUES = { SG: "Société Générale", CM: "Crédit Mutuel" };
 const RAP_AUTRES = [
   ["introuvable", "Carte de la société, opération introuvable", "La pièce porte une carte de la société mais aucun débit de ce montant n'apparaît sur les relevés lus : à vérifier."],
   ["sans_paiement", "Factures sans paiement trouvé", "Aucun virement, prélèvement ni débit de ce montant sur les comptes de la société."],
-  ["attente", "En attente du prochain relevé", "Pièces postérieures au dernier relevé lu : elles seront rapprochées quand le relevé arrivera."],
+  ["attente", "En attente d'un relevé", "Pièces postérieures au dernier relevé lu, ou datées d'une période dont un relevé manque : elles seront rapprochées quand le relevé arrivera."],
   ["anterieur", "Antérieures aux relevés lus", "Pièces datées d'avant le premier relevé lu."],
   ["illisible", "À saisir à la main", "Montant, devise ou date non lisibles sur la pièce."],
   ["tiers", "Au nom d'un tiers", "Pièces établies au nom de quelqu'un d'autre que la société ou son dirigeant."],
@@ -52,6 +52,7 @@ function rapMontant(m, devise) {
   try { return new Intl.NumberFormat("fr-FR", { style: "currency", currency: devise }).format(m); } catch (e) { return Number(m).toFixed(2) + " " + devise; }
 }
 const rapBanque = (b) => RAP_BANQUES[b] || b || "";
+const rapBanquesLues = () => banqueReleves().filter((r) => r.banque && r.du && r.au && !r.csv).map((r) => rapBanque(r.banque)).filter((b, i, a) => b && a.indexOf(b) === i).sort();
 const rapCompte = (op) => { const r = banqueReleves().find((x) => x.compte === op._compte); return rapBanque(r && r.banque) || op._titulaire || op._compte || ""; };
 
 // ---------------------------------------------------------------- calcul (mis en cache)
@@ -75,7 +76,7 @@ function rapCalcul() {
   const factures = banqueFactures(), qualifs = banqueStore.qualifs, ops = banqueOps();
   const entree = {
     ops, factures, qualifs, fx: banqueStore.fx || {}, ecritures: state.invoices, cartesPerso: banqueStore.cartesPerso || [], titulaires: banqueStore.titulaires || null, decisions: d,
-    releves: banqueReleves().filter((r) => r.banque && r.du && r.au && !r.csv).map((r) => ({ banque: r.banque, compte: r.compte, du: r.du, au: r.au }))
+    releves: banqueReleves().filter((r) => r.banque && r.du && r.au && !r.csv).map((r) => ({ banque: r.banque, compte: r.compte, du: r.du, au: r.au, soldeDebut: r.soldeDebut }))
   };
   const out = { cle, res: null, erreur: "", U: {}, P: {}, F: {}, O: {} };
   try {
@@ -354,11 +355,13 @@ function rapSectionPerso(R) {
   if (!us.length) return choix + h + rapVide("Aucune dépense payée personnellement à traiter.");
   const surs = us.filter((u) => u.sur), doute = us.filter((u) => !u.sur);
   const total = (l) => l.reduce((a, u) => a + (u.avoir ? -1 : 1) * (u.eur || 0), 0);
+  const banques = rapBanquesLues().join(" et ") || "de la société";
   const ligne = (u) => `<tr class="tx-row ${rapOpen === u.id ? "open" : ""}" data-rap-open="${esc(u.id)}"><td class="tx-date">${esc(fmtDate(u.date))}</td><td class="rap-main">${rapPieceCell(R, u)}<div class="tx-sub">${esc(u.raison || "")}</div></td>
       <td class="tx-amount">${rapTotalCell(u)}</td><td class="rap-act"><button class="btn small" data-rap-cca="${esc(u.id)}" title="Créer l'écriture en compte courant d'associé">Compte courant</button><button class="btn ghost small" data-rap-perso="${esc(u.id)}" title="Dépense personnelle : ne plus la proposer">Personnel</button></td></tr>`;
-  const bloc = (cle, titre, note, l) => { if (!l.length) return ""; const L = rapLimite(cle, l, 60); return `<div class="section-h">${titre} <span class="pm-tag">${l.length}</span> <span class="tx-sub">${euros(total(l))}</span></div><div class="muted rap-note">${note}</div><div class="card tx-card"><table class="rap-table"><thead><tr><th>Date</th><th>Pièce</th><th class="num">Montant</th><th></th></tr></thead><tbody>${L.rows.map(ligne).join("")}</tbody></table>${L.plus}</div>`; };
-  h += bloc("perso1", "Payées avec un moyen personnel", "La pièce elle-même le montre (carte personnelle, espèces). Si c'est une dépense de la société, « Compte courant » crée l'écriture au nom de l'associé ; un montant en devise est converti au cours de la BCE du jour du paiement.", surs);
-  h += bloc("perso2", "Sans débit sur les comptes de la société", "Aucune opération de ce montant sur les relevés lus : sans doute réglées personnellement, à vérifier avant de les passer en compte courant.", doute);
+  const bloc = (cle, titre, note, l, bouton) => { if (!l.length) return ""; const L = rapLimite(cle, l, 60); return `<div class="section-h">${titre} <span class="pm-tag">${l.length}</span> <span class="tx-sub">${euros(total(l))}</span></div><div class="rap-bar"><span class="grow muted">${note}</span>${bouton || ""}</div><div class="card tx-card"><table class="rap-table"><thead><tr><th>Date</th><th>Pièce</th><th class="num">Montant</th><th></th></tr></thead><tbody>${L.rows.map(ligne).join("")}</tbody></table>${L.plus}</div>`; };
+  h += bloc("perso1", "À passer en compte courant d'associé", `Dépenses payées dont le débit ne figure sur aucun relevé ${esc(banques)}, ou réglées avec un moyen personnel (carte personnelle, espèces) : c'est l'associé qui les a payées. « Compte courant » crée l'écriture à son nom ; un montant en devise est converti au cours de la BCE du jour du paiement. « Personnel » écarte une dépense qui n'est pas celle de la société.`, surs,
+    `<button class="btn small" data-rap-cca-tout>${icon("check")} Tout passer en compte courant (${surs.length})</button>`);
+  h += bloc("perso2", "À vérifier d'abord", "Un doute subsiste : un débit du même commerçant figure au relevé pour un autre montant, deux pièces se ressemblent, ou la pièce règle une facture d'un exercice clos. Ouvre la pièce avant de décider ; elles ne sont jamais passées en série.", doute);
   return choix + h;
 }
 function rapSectionSansPiece(R) {
@@ -397,7 +400,7 @@ function rapDrawerHtml(R) {
   let action = "";
   if (u.statut === "certain") action = `<div class="section-h">Opération bancaire</div><div class="tx-cand"><div class="grow">${rapOpCell(R, u.opId, u.opsPlus)}<div class="tx-sub">${esc(u.raison || "")}${u.groupe ? " (" + u.groupe.length + " pièces reliées ensemble)" : ""}${u.remplace ? " — la transaction porte aujourd'hui une autre pièce, qui ne lui correspond pas" : ""}</div></div></div><div class="inline" style="gap:8px;flex-wrap:wrap">${u.remplace ? `<button class="btn small" data-rap-remplacer="${esc(u.id)}">${icon("check")} Remplacer la pièce jointe</button>` : `<button class="btn small" data-rap-appliquer="${esc(u.id)}">${icon("check")} Appliquer</button>`}<button class="btn ghost small" data-rap-refuser="${esc(u.id)}">Ce n'est pas la bonne opération</button></div>`;
   else if (u.statut === "propose") action = `<div class="section-h">Opérations possibles</div>${(u.candidats || []).map((c) => `<div class="tx-cand"><div class="grow">${rapOpCell(R, c.opId)}<div class="tx-sub">${esc(c.raison || "")}</div></div><button class="btn small" data-rap-relier="${esc(u.id)}|${esc(c.opId)}">Relier</button></div>`).join("")}`;
-  else if (u.statut === "cca") action = `<div class="section-h">Payée personnellement</div><div class="muted" style="font-size:13px;margin-bottom:8px">${esc(u.raison || "")}</div><div class="inline" style="gap:8px;flex-wrap:wrap"><button class="btn small" data-rap-cca="${esc(u.id)}">Passer en compte courant d'associé${u.eur != null ? " · " + euros(u.eur) : ""}</button><button class="btn ghost small" data-rap-perso="${esc(u.id)}">Dépense personnelle</button></div>`;
+  else if (u.statut === "cca") action = `<div class="section-h">${u.sur ? "Payée personnellement" : "À vérifier avant le compte courant"}</div><div class="muted" style="font-size:13px;margin-bottom:8px">${esc(u.raison || "")}</div>${u.voisine && R.O[u.voisine] ? `<div class="tx-cand"><div class="grow">${rapOpCell(R, u.voisine)}</div><button class="btn ghost small" data-rap-voir-op="${esc(u.voisine)}">Ouvrir</button></div><div class="inline" style="gap:8px;margin:0 0 10px"><button class="btn ghost small" data-rap-pas-voisine="${esc(u.id)}">Ce n'est pas le même achat</button></div>` : ""}<div class="inline" style="gap:8px;flex-wrap:wrap"><button class="btn small" data-rap-cca="${esc(u.id)}">Passer en compte courant d'associé${u.eur != null ? " · " + euros(u.eur) : ""}</button><button class="btn ghost small" data-rap-perso="${esc(u.id)}">Dépense personnelle</button></div>`;
   else if (u.statut === "deja") action = `<div class="section-h">Opération bancaire</div><div class="tx-cand"><div class="grow">${rapOpCell(R, u.opId)}</div><button class="btn ghost small" data-rap-voir-op="${esc(u.opId)}">Ouvrir</button></div><div class="muted" style="font-size:13px">${esc(u.raison || "")}. Si c'est le même achat, confirme-le dans l'onglet Doublons.</div><div class="inline" style="gap:8px;margin-top:8px"><button class="btn ghost small" data-rap-refuser="${esc(u.id)}">C'est un autre paiement</button></div>`;
   else if (u.statut === "relie") action = `<div class="section-h">Opération bancaire</div>${u.opId ? `<div class="tx-cand"><div class="grow">${rapOpCell(R, u.opId)}</div><button class="btn ghost small" data-rap-voir-op="${esc(u.opId)}">Ouvrir</button></div>` : ""}<div class="muted" style="font-size:13px">${esc(u.raison || "Déjà reliée à une écriture.")}</div>`;
   else action = `<div class="muted" style="font-size:13px;margin-top:10px">${esc(u.raison || "")}</div>`;
@@ -428,6 +431,7 @@ function financeRapprochement() {
       <div><div class="rap-kpi-n" style="color:var(--primary)">${nbCertains}</div><div class="rap-kpi-l">rapprochements certains à valider</div></div>
       <div><div class="rap-kpi-n">${nbDoublons}</div><div class="rap-kpi-l">doublons à traiter</div></div>
       <div><div class="rap-kpi-n">${n.cca || 0}</div><div class="rap-kpi-l">dépenses payées personnellement</div></div></div>
+    ${(res.trous || []).length ? `<div class="rap-manque">${res.trous.map((t) => `Relevé ${esc(rapBanque(t.banque))} manquant du ${esc(fmtDate(t.du))} au ${esc(fmtDate(t.au))}`).join(" · ")} — les pièces de cette période attendent ce relevé : sans lui, rien ne dit qu'elles n'y sont pas débitées.</div>` : ""}
     <div class="tx-sub" style="margin-top:10px">Relevés lus — ${couv || "aucun"}${banqueStore.qualifsLe ? ` · Pièces lues le ${esc(fmtDate(banqueStore.qualifsLe))}` : ""}${nonLues ? ` · ${nonLues} pièce${nonLues > 1 ? "s" : ""} récente${nonLues > 1 ? "s" : ""} pas encore lue${nonLues > 1 ? "s" : ""}` : ""}${mailsAttendus ? ` · ${mailsAttendus} reçu${mailsAttendus > 1 ? "s" : ""} de mail en cours de dépôt sur le Drive` : ""}</div></div>`;
   let body = "";
   if (rapTab === "valider") body = rapSectionValider(R);
@@ -485,6 +489,17 @@ function wireRapprochement(c) {
   const sa = c.querySelector("[data-rap-assoc]"); if (sa) sa.onchange = () => { rapAssoc = sa.value; render(); };
   const ss = c.querySelector("[data-rap-soc]"); if (ss) ss.onchange = () => { rapSoc = ss.value; render(); };
   on("[data-rap-cca]", (b) => { const u = R.U[b.dataset.rapCca]; const v = u && rapCreerCca(R, u); if (v) { save(); rapOpen = null; toast("Écriture créée en compte courant d'associé ✓"); } render(); });
+  on("[data-rap-cca-tout]", () => {
+    const us = rapUnites(R, "cca").filter((u) => u.sur && u.eur != null); if (!us.length) return;
+    const asso = rapAssocie();
+    if (!asso) { toast("Choisis d'abord l'associé qui a payé"); return; }
+    if (!rapSociete()) { toast("Choisis d'abord la société concernée"); return; }
+    const total = us.reduce((a, u) => a + (u.avoir ? -1 : 1) * u.eur, 0);
+    if (!confirm(`Passer ${us.length} dépense${us.length > 1 ? "s" : ""} en compte courant d'associé, pour ${euros(total)} ?\n\nUne écriture « payée par l'associé » est créée pour chacune, au nom de ${contactName(asso)}. Écarte d'abord, avec « Personnel », celles qui ne sont pas des dépenses de la société.`)) return;
+    let ok = 0; us.forEach((u) => { if (rapCreerCca(R, u)) ok++; });
+    save(); rapOpen = null; toast(ok + " écriture" + (ok > 1 ? "s créées" : " créée") + " en compte courant d'associé ✓" + (ok < us.length ? " · " + (us.length - ok) + " à reprendre" : "")); render();
+  });
+  on("[data-rap-pas-voisine]", (b) => { const u = R.U[b.dataset.rapPasVoisine]; if (!u || !u.voisine) return; rapRefuserLien(u, [u.voisine]); save(); render(); });
   on("[data-rap-perso]", (b) => { const u = R.U[b.dataset.rapPerso], p = u && R.P[u.principal]; if (!p) return; rapDec()["cca:" + p.id] = "non"; save(); rapOpen = null; render(); });
   on("[data-rap-retablir]", (b) => { const u = R.U[b.dataset.rapRetablir], p = u && R.P[u.principal]; if (!p) return; const dec = rapDec(); [p.id].concat(u.pieces || []).forEach((id) => delete dec["cca:" + id]); save(); render(); });
   on("[data-rap-vir-oui]", (b) => {

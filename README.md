@@ -190,12 +190,36 @@ est fait dans le navigateur par `rapprochement.js`. **Rien n'est écrit sans un 
   les pièces qui se ressemblent sans rien pour trancher (une question par cas) ; les **copies d'une
   même pièce**, que le script range dans `Justificatifs/Doublons` sur demande (rien n'est supprimé,
   « Remettre » les replace).
-- **Payées personnellement** : pièces réglées avec une carte personnelle ou en espèces, ou sans aucun
-  débit sur les comptes. « Compte courant » crée l'écriture au nom de l'associé, convertie au cours
-  BCE du jour du paiement si la pièce est en devise ; « Personnel » l'écarte. Les virements entre la
-  société et l'associé y sont proposés comme remboursement ou apport en compte courant.
-- **Opérations sans pièce** et **Autres pièces** (en attente du prochain relevé, antérieures aux
+- **Payées personnellement** : pièces réglées avec une carte personnelle ou en espèces, ou dont le
+  débit ne figure sur aucun relevé de la société. « Compte courant » crée l'écriture au nom de
+  l'associé, convertie au cours BCE du jour du paiement si la pièce est en devise ; « Tout passer en
+  compte courant » le fait pour toute la liste ; « Personnel » écarte une dépense qui n'est pas celle
+  de la société. Les virements entre la société et l'associé y sont proposés comme remboursement ou
+  apport en compte courant.
+- **Opérations sans pièce** et **Autres pièces** (en attente d'un relevé, antérieures aux
   relevés, au nom d'un tiers, illisibles…).
+
+**La règle du compte courant d'associé (v173).** Une dépense payée — quelle que soit la carte — dont
+le débit ne figure ni sur un relevé Crédit Mutuel ni sur un relevé Société Générale a été réglée par
+l'associé : elle va en compte courant d'associé. Le numéro de la carte ne sert plus à trancher. Parce
+que la règle conclut d'une absence, le moteur ne l'applique que si l'absence est établie :
+
+- les relevés de **tous** les comptes doivent couvrir la date de la pièce et les 8 jours suivants (3 jours
+  d'écart possible entre la pièce et l'achat, puis jusqu'à 5 jours avant le débit d'une carte). Une pièce
+  plus récente, ou datée d'une période dont un relevé manque (un trou de plus de 5 jours entre deux
+  relevés d'un compte, ou un compte dont le premier relevé ne part pas d'un solde nul), reste « en
+  attente d'un relevé » ; le relevé manquant est nommé en tête de l'onglet ;
+- un **débit sans pièce du même commerçant**, aux mêmes dates mais d'un autre montant (deux tickets pour
+  un seul débit, pourboire, frais), laisse la pièce « à vérifier » : le tiroir montre ce débit, et
+  « Ce n'est pas le même achat » lève le doute ;
+- deux pièces qui se ressemblent (même commerçant, même heure, même montant) restent « à vérifier » tant
+  que l'onglet Doublons n'a pas dit si c'est le même achat — sinon la dépense entrerait deux fois ;
+- une pièce qui porte une **carte de la société** n'est jamais passée en compte courant : son débit
+  existe forcément, il reste à trouver (« Carte de la société, opération introuvable ») ;
+- une **facture sans preuve de paiement** (virement, prélèvement, mode inconnu) n'est pas une dépense
+  payée : elle reste dans « Factures sans paiement trouvé ».
+
+Les pièces « à vérifier » ne sont jamais passées en série.
 
 **Périmètre (v169).** Le rapprochement porte sur la période des relevés lus. Une pièce datée d'avant le
 premier relevé et restée sans paiement est « hors périmètre » : elle ne compte dans aucune pastille et
