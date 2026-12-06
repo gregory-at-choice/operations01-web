@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v171";
+const APP_VERSION = "v172";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -6310,18 +6310,59 @@ function txCandidates(op) {
 // Opérations qui pourraient payer une facture du Drive : montant égal ou proche, dans les 120 jours, pas déjà justifiées.
 function txOpsForFacture(f) {
   if (f.montant == null) return [];
+  const fd = factureDate(f);
   const words = normName((f.fournisseur || "") + " " + (f.nom || "")).split(" ").filter((w) => w.length >= 4 && !/^(INVOICE|FACTURE|RECU|PDF|\d+)$/.test(w));
   return banqueOps().filter((op) => { const st = txStateOf(op); return st !== "justifiee" && st !== "ignoree"; }).map((op) => {
-    const dAmt = Math.abs(Math.abs(op.montant) - f.montant), days = f.date && op.date ? (new Date(op.date) - new Date(f.date)) / 86400000 : null;
+    const dAmt = Math.abs(Math.abs(op.montant) - f.montant), days = fd && op.date ? (new Date(op.date) - new Date(fd)) / 86400000 : null;
     let score = 0; if (dAmt < 0.005) score += 3; else if (dAmt <= Math.max(0.5, f.montant * 0.02)) score += 2;
     if (words.some((w) => bankHaystack(op).indexOf(w) > -1)) score += 2;
     if (days != null && days >= -10 && days <= 120) score += 1;
     return score >= 3 ? { op, score } : null;
   }).filter(Boolean).sort((a, b) => b.score - a.score || String(b.op.date).localeCompare(String(a.op.date))).slice(0, 6);
 }
-function txFacturesSansTransaction() {
-  const used = new Set(state.invoices.map((v) => v.bankFactureId).filter(Boolean)), urls = new Set(state.invoices.map((v) => v.receiptUrl).filter(Boolean));
-  return banqueFactures().filter((f) => !f.client && f.montant != null && f.montant > 0 && !used.has(f.fileId) && !urls.has(f.url)).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+// Date d'une facture du Drive : celle de la lecture vérifiée de la pièce quand elle existe (le script,
+// lui, se trompe parfois d'année), sinon celle du script si elle est plausible. Un fichier qui réunit
+// plusieurs achats porte plusieurs dates.
+function factureDates(f) {
+  const q = (banqueStore && banqueStore.qualifs) || {}, l = q[f.fileId] || (f.mail && f.mail.corps && q["mail:" + f.mail.mail]) || null;
+  const ok = (d) => { const y = /^(\d{4})-\d{2}-\d{2}/.exec(String(d || "")); return !!y && +y[1] >= 2000 && +y[1] <= thisYear() + 1; };
+  const lues = l ? [l.date].concat((l.pieces || []).map((p) => p && p.date)).filter(ok) : [];
+  return lues.length ? lues : ok(f.date) ? [f.date] : [];
+}
+const factureDate = (f) => factureDates(f)[0] || "";
+// Années de la facture ; à défaut de toute date, celle du dossier où elle est rangée (« FACTURES/2026 »).
+// Vide = année inconnue : la facture n'est alors écartée d'aucun exercice.
+function factureAnnees(f) {
+  const ys = factureDates(f).map((d) => +String(d).slice(0, 4));
+  if (ys.length) return ys;
+  const m = /(?:^|\/)(20\d{2})(?:\/|$)/.exec(String(f.dossier || ""));
+  return m ? [+m[1]] : [];
+}
+// Exercices (années civiles) couverts par les relevés lus. Une facture d'une autre année ne peut
+// correspondre à aucune opération lue : elle n'a pas sa place dans « Factures sans transaction ».
+function txExercices() {
+  const ys = new Set();
+  banqueReleves().forEach((r) => { const a = +String(r.du || "").slice(0, 4), b = +String(r.au || "").slice(0, 4); if (a >= 2000 && b >= a && b - a < 20) for (let y = a; y <= b; y++) ys.add(y); });
+  if (!ys.size) banqueOps().forEach((op) => { const y = +String(op.date || "").slice(0, 4); if (y >= 2000) ys.add(y); });
+  if (!ys.size) ys.add(thisYear());
+  return [...ys].sort();
+}
+// Exercice affiché : celui choisi s'il est couvert, sinon le plus récent.
+function txExercice() { const ys = txExercices(), y = +txFilter.exercice; return ys.indexOf(y) > -1 ? y : ys[ys.length - 1]; }
+// Factures du Drive qu'aucune écriture n'utilise — pièce principale, pièce d'un paiement groupé ou
+// justificatif joint. `exercice` (une année) ne garde que les factures de cette année ; les autres ne
+// sont que masquées ici : rien n'est déplacé ni supprimé sur le Drive.
+function txFacturesSansTransaction(exercice) {
+  const used = new Set(), urls = new Set();
+  state.invoices.forEach((v) => {
+    [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl)].concat(v.bankFactureIds || []).forEach((id) => { if (id) used.add(id); });
+    if (v.receiptUrl) urls.add(v.receiptUrl);
+  });
+  return banqueFactures().filter((f) => {
+    if (f.client || f.montant == null || !(f.montant > 0) || used.has(f.fileId) || urls.has(f.url)) return false;
+    if (!exercice) return true;
+    const ys = factureAnnees(f); return !ys.length || ys.indexOf(exercice) > -1;
+  }).sort((a, b) => String(factureDate(b)).localeCompare(String(factureDate(a))));
 }
 function txImportOp(op) {
   if (invoiceOfOp(op.id)) return invoiceOfOp(op.id);
@@ -6337,13 +6378,13 @@ function financeTransactions() {
   const all = banqueOps(), comptes = (banqueStore && banqueStore.comptes) || [];
   if (!all.length) return `<div class="card"><div style="font-weight:600">Aucune transaction pour l'instant</div><div class="muted" style="font-size:13px;margin-top:4px">${banqueLoading ? "Lecture du Drive en cours…" : banqueError ? "Erreur : " + esc(banqueError) : "Les relevés sont lus par le script « Operations01 banque » (onglet Banque pour l'installation)."}</div></div>`;
   const counts = {}; all.forEach((op) => { const s = txStateOf(op); counts[s] = (counts[s] || 0) + 1; });
-  const nFact = txFacturesSansTransaction().length;
-  const months = [...new Set(all.map((op) => String(op.date || "").slice(0, 7)).filter(Boolean))].sort().reverse().slice(0, 14);
+  const exercice = txExercice(), nFact = txFacturesSansTransaction(exercice).length;
+  const months =[...new Set(all.map((op) => String(op.date || "").slice(0, 7)).filter(Boolean))].sort().reverse().slice(0, 14);
   const rows = txRows();
   const credits = rows.filter((o) => o.montant > 0).reduce((a, o) => a + o.montant, 0), debits = rows.filter((o) => o.montant < 0).reduce((a, o) => a + o.montant, 0);
   const soldeOf = (compte) => { const rs = banqueReleves().filter((r) => r.compte === compte && r.soldeFin != null).sort((a, b) => String(b.au || "").localeCompare(String(a.au || ""))); return rs.length ? rs[0] : null; };
   const compteChips = [`<button class="chip ${!txFilter.compte ? "active" : ""}" data-tx-compte="">Tous les comptes</button>`].concat(comptes.map((c) => { const s = soldeOf(c.compte); return `<button class="chip ${txFilter.compte === c.compte ? "active" : ""}" data-tx-compte="${esc(c.compte)}" title="${esc(c.compte)}">${esc((c.titulaire || c.compte || "").slice(0, 26))}${s ? ` <span class="muted">· ${euros(s.soldeFin)} au ${esc(fmtDate(s.au))}</span>` : ""}</button>`; })).join("");
-  const stChips = [["tous", `Toutes <span class="pm-tag">${all.length}</span>`], ["ajustifier", `À justifier <span class="pm-tag">${counts.ajustifier || 0}</span>`], ["justifiee", `Justifiées <span class="pm-tag">${counts.justifiee || 0}</span>`], ["aimporter", `À importer <span class="pm-tag">${counts.aimporter || 0}</span>`], ["nonrequis", `Sans justificatif <span class="pm-tag">${counts.nonrequis || 0}</span>`], ["ignoree", `Ignorées <span class="pm-tag">${counts.ignoree || 0}</span>`], ["factures", `📄 Factures sans transaction <span class="pm-tag">${nFact}</span>`]]
+  const stChips = [["tous", `Toutes <span class="pm-tag">${all.length}</span>`], ["ajustifier", `À justifier <span class="pm-tag">${counts.ajustifier || 0}</span>`], ["justifiee", `Justifiées <span class="pm-tag">${counts.justifiee || 0}</span>`], ["aimporter", `À importer <span class="pm-tag">${counts.aimporter || 0}</span>`], ["nonrequis", `Sans justificatif <span class="pm-tag">${counts.nonrequis || 0}</span>`], ["ignoree", `Ignorées <span class="pm-tag">${counts.ignoree || 0}</span>`], ["factures", `📄 Factures ${exercice} sans transaction <span class="pm-tag">${nFact}</span>`]]
     .map(([id, lbl]) => `<button class="chip ${txFilter.statut === id ? "active" : ""}" data-tx-statut="${id}">${lbl}</button>`).join("");
   const toolbar = `<div class="tx-toolbar"><input data-tx-q placeholder="Rechercher un libellé, un tiers, un montant…" value="${esc(txFilter.q)}" style="min-width:220px"/>
       <select data-tx-mois style="width:auto"><option value="">Toute la période</option>${months.map((m) => `<option value="${m}" ${txFilter.mois === m ? "selected" : ""}>${esc(monthLabel(m))}</option>`).join("")}</select>
@@ -6351,8 +6392,13 @@ function financeTransactions() {
       <span class="grow"></span><button class="btn ghost small" data-banque-refresh ${banqueLoading ? "disabled" : ""}>${icon("refresh")} Actualiser</button></div>`;
   let body;
   if (txFilter.statut === "factures") {
-    const list = txFacturesSansTransaction();
-    body = `<div class="card tx-card"><table class="tx-table"><thead><tr><th>Date</th><th>Facture</th><th style="text-align:right">Montant</th><th>Rapprochement</th></tr></thead><tbody>${list.map((f) => { const cands = txOpsForFacture(f); const open = txOpen === "f:" + f.fileId; return `<tr class="tx-row ${open ? "open" : ""}" data-tx-open="f:${esc(f.fileId)}"><td class="tx-date">${esc(f.date ? fmtDate(f.date) : "—")}</td><td><div class="tx-label">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="tx-sub">${esc(f.nom || "")}${f.dossier ? " · " + esc(f.dossier) : ""}</div></td><td class="tx-amount">${euros(f.montant)}</td><td>${cands.length ? `<span class="tx-badge info">${cands.length} transaction${cands.length > 1 ? "s" : ""} possible${cands.length > 1 ? "s" : ""}</span>` : `<span class="tx-badge muted">Aucune transaction trouvée</span>`}</td></tr>`; }).join("") || `<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">Toutes les factures du Drive sont reliées à une transaction.</td></tr>`}</tbody></table></div>`;
+    const list = txFacturesSansTransaction(exercice), ailleurs = txFacturesSansTransaction().length - list.length, exs = txExercices();
+    // Seules les factures de l'exercice sont listées. Les autres ne sont que masquées : elles restent sur le Drive.
+    const note = `<div class="rap-bar"><span class="grow muted">Factures datées de ${exercice} que rien ne relie encore à une transaction ou à une écriture.${ailleurs ? ` ${ailleurs} pièce${ailleurs > 1 ? "s" : ""} d'autres années ${ailleurs > 1 ? "ne sont pas listées : elles restent" : "n'est pas listée : elle reste"} à ${ailleurs > 1 ? "leur" : "sa"} place sur le Drive.` : ""}</span>${exs.length > 1 ? `<label class="md-ctl sort-ctl"><span>Exercice</span><select data-tx-exercice>${exs.map((y) => `<option value="${y}" ${y === exercice ? "selected" : ""}>${y}</option>`).join("")}</select></label>` : ""}</div>`;
+    // Sur téléphone, la colonne « Rapprochement » passe sous le nom de la facture (classe tx-factures) : le montant reste visible.
+    body = `${note}<div class="card tx-card"><table class="tx-table tx-factures"><thead><tr><th>Date</th><th>Facture</th><th style="text-align:right">Montant</th><th>Rapprochement</th></tr></thead><tbody>${list.map((f) => { const cands = txOpsForFacture(f), fd = factureDate(f); const open = txOpen === "f:" + f.fileId;
+      const badge = cands.length ? `<span class="tx-badge info">${cands.length} transaction${cands.length > 1 ? "s" : ""} possible${cands.length > 1 ? "s" : ""}</span>` : `<span class="tx-badge muted">Aucune transaction trouvée</span>`;
+      return `<tr class="tx-row ${open ? "open" : ""}" data-tx-open="f:${esc(f.fileId)}"><td class="tx-date">${esc(fd ? fmtDate(fd) : "—")}</td><td><div class="tx-label">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="tx-sub">${esc(f.nom || "")}${f.dossier ? " · " + esc(f.dossier) : ""}</div><div class="tx-fact-m">${badge}</div></td><td class="tx-amount">${euros(f.montant)}</td><td>${badge}</td></tr>`; }).join("") || `<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">Toutes les factures ${exercice} du Drive sont reliées à une transaction.</td></tr>`}</tbody></table></div>`;
   } else {
     const catOpts = (sel) => '<option value="">— Catégorie —</option>' + categoryOptions(sel);
     let html = "", lastMonth = null;
@@ -6375,7 +6421,7 @@ function txDrawerHtml() {
   if (String(txOpen).indexOf("f:") === 0) {
     const f = banqueFactures().find((x) => x.fileId === txOpen.slice(2)); if (!f) return "";
     const cands = txOpsForFacture(f);
-    return `<div class="tx-overlay" data-tx-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")} · ${f.date ? esc(fmtDate(f.date)) : "date inconnue"} · <strong>${euros(f.montant)}</strong></div></div><button class="btn ghost small" data-tx-close>${icon("x")}</button></div>
+    return `<div class="tx-overlay" data-tx-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")} · ${factureDate(f) ? esc(fmtDate(factureDate(f))) : "date inconnue"} · <strong>${euros(f.montant)}</strong></div></div><button class="btn ghost small" data-tx-close>${icon("x")}</button></div>
       <div class="tx-drawer-body">
         ${apercuHtml(f.fileId, { hauteur: "42vh", lien: false })}
         <div class="inline" style="gap:8px;margin:8px 0"><a class="btn ghost small" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans Drive</a></div>
@@ -6423,6 +6469,7 @@ function wireTransactions(c) {
   c.querySelectorAll("[data-tx-statut]").forEach((b) => b.onclick = () => { txFilter.statut = b.dataset.txStatut; txOpen = null; rerender(); });
   const q = c.querySelector("[data-tx-q]"); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { txFilter.q = q.value; saveTxFilter(); render(); const q2 = document.querySelector("[data-tx-q]"); if (q2) { q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); } }, 300); }; }
   const mo = c.querySelector("[data-tx-mois]"); if (mo) mo.onchange = () => { txFilter.mois = mo.value; rerender(); };
+  const ex = c.querySelector("[data-tx-exercice]"); if (ex) ex.onchange = () => { txFilter.exercice = +ex.value; txOpen = null; rerender(); };
   const se = c.querySelector("[data-tx-sens]"); if (se) se.onchange = () => { txFilter.sens = se.value; rerender(); };
   c.querySelectorAll("[data-tx-open]").forEach((tr) => tr.onclick = (ev) => { if (ev.target.closest("select, a, button")) return; txOpen = txOpen === tr.dataset.txOpen ? null : tr.dataset.txOpen; txPreview = null; render(); });
   c.querySelectorAll("[data-tx-close]").forEach((b) => b.onclick = () => { txOpen = null; txPreview = null; render(); });

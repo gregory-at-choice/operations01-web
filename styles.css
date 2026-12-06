@@ -928,6 +928,17 @@ label.field.inline-check > span { margin-bottom: 0; }
 .tx-cand.active { border-color: var(--primary); }
 .tx-prevbox { border: 1px solid var(--primary); border-radius: 10px; padding: 8px; }
 @media (max-width: 720px) { .tx-table th:nth-child(3), .tx-table td.tx-catcell { display: none; } .tx-table td { padding: 8px 8px; } }
+/* Factures sans transaction : sur téléphone, date · facture (avec l'état du rapprochement dessous) · montant. */
+.tx-fact-m { display: none; margin-top: 4px; }
+@media (max-width: 720px) {
+  .tx-table.tx-factures { table-layout: fixed; }
+  .tx-table.tx-factures th:nth-child(1) { width: 96px; }
+  .tx-table.tx-factures th:nth-child(3) { display: table-cell; width: 104px; }
+  .tx-table.tx-factures th:nth-child(4), .tx-table.tx-factures td:nth-child(4) { display: none; }
+  .tx-table.tx-factures .tx-label, .tx-table.tx-factures .tx-sub, .tx-table.tx-factures .tx-amount { overflow-wrap: anywhere; }
+  .tx-table.tx-factures .tx-amount { white-space: normal; }
+  .tx-fact-m { display: block; } .tx-fact-m .tx-badge { white-space: normal; }
+}
 
 /* v154 : enregistrement → projet, compte rendu dans le journal */
 .rec-project { margin-top: 10px; padding: 10px 14px; }
