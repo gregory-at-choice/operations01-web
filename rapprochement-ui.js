@@ -402,7 +402,7 @@ function rapDrawerHtml(R) {
   else if (u.statut === "relie") action = `<div class="section-h">Opération bancaire</div>${u.opId ? `<div class="tx-cand"><div class="grow">${rapOpCell(R, u.opId)}</div><button class="btn ghost small" data-rap-voir-op="${esc(u.opId)}">Ouvrir</button></div>` : ""}<div class="muted" style="font-size:13px">${esc(u.raison || "Déjà reliée à une écriture.")}</div>`;
   else action = `<div class="muted" style="font-size:13px;margin-top:10px">${esc(u.raison || "")}</div>`;
   return `<div class="tx-overlay" data-rap-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(p.emetteur || f.nom || "Pièce")}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")}${f.dossier ? " · " + esc(f.dossier) : ""}</div></div><div class="tx-amount big">${u.total ? esc(rapMontant(u.total.montant, u.total.devise)) : ""}</div><button class="btn ghost small" data-rap-close>${icon("x")}</button></div>
-    <div class="tx-drawer-body">${pieces}${fid ? `<iframe class="justif-frame" style="height:44vh" src="https://drive.google.com/file/d/${encodeURIComponent(fid)}/preview" title="Aperçu"></iframe>` : ""}
+    <div class="tx-drawer-body">${pieces}${fid ? apercuHtml(fid, { hauteur: "44vh", lien: !f.url }) : ""}
       <div class="inline" style="gap:8px;margin:8px 0">${f.url ? `<a class="btn ghost small" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans Drive</a>` : ""}</div>${action}<div class="section-h">Lecture de la pièce</div>${details}</div></aside>`;
 }
 

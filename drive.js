@@ -1,6 +1,8 @@
 /* Sauvegarde des données sur Google Drive (fichier operations01-data.json).
    Utilise Google Identity Services (jeton d'accès) + l'API Drive REST via fetch.
-   Portée demandée : drive.file (l'app n'accède qu'au fichier qu'elle crée).
+   Portée demandée : drive.file (l'app n'accède qu'aux fichiers qu'elle crée). Trois portées
+   facultatives, en lecture seule, ne sont demandées que sur un geste explicite : agenda, Gmail,
+   et lecture du Drive (aperçu des pièces dans l'app).
    Le localStorage reste le cache local (hors ligne) ; Drive est la copie durable.
 
    Sécurité des données :
@@ -24,7 +26,18 @@
   const GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
   const GMAIL_KEY = "op01_gmailScope";
   const gmailGranted = () => { try { return localStorage.getItem(GMAIL_KEY) === "1"; } catch (e) { return false; } };
-  const askedScope = () => [SCOPE, calGranted() ? CAL_SCOPE : "", gmailGranted() ? GMAIL_SCOPE : ""].filter(Boolean).join(" ");
+  // Portée facultative : lecture des fichiers du Drive (jamais de modification ni de
+  // suppression), pour afficher dans l'app les pièces qu'elle n'a pas créées elle-même
+  // (factures rangées à la main, reçus déposés par les scripts). Demandée seulement
+  // quand l'utilisateur touche « Autoriser l'aperçu ». La marque n'est posée sur
+  // l'appareil qu'une fois l'accord réellement donné (voir adoptToken) : un refus ne
+  // laisse aucune trace et la session en cours continue comme avant.
+  const DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly";
+  const DRIVE_READ_KEY = "op01_driveReadScope";
+  const driveReadGranted = () => { try { return localStorage.getItem(DRIVE_READ_KEY) === "1"; } catch (e) { return false; } };
+  let driveReadWanted = false;   // demande en cours, le temps d'un aller-retour chez Google
+  const hasScope = (s, x) => String(s || "").split(" ").indexOf(x) !== -1;
+  const askedScope = () => [SCOPE, calGranted() ? CAL_SCOPE : "", gmailGranted() ? GMAIL_SCOPE : "", driveReadWanted || driveReadGranted() ? DRIVE_READ_SCOPE : ""].filter(Boolean).join(" ");
   const FILE_NAME = cfg.driveFileName || "operations01-data.json";
   const BACKUP_PREFIX = "operations01-backup-";
   const CONFLICT_PREFIX = "operations01-conflit-";
@@ -61,19 +74,32 @@
   // Un jeton Google vaut une heure. Le garder sur l'appareil évite de redemander
   // quoi que ce soit à chaque réouverture de l'app : on passe du MacBook au
   // téléphone et retour sans coupure. Portée drive.file : il ne donne accès
-  // qu'aux fichiers de l'app. `hint` est l'adresse du compte Google, pour que
+  // qu'aux fichiers de l'app, plus la lecture seule accordée explicitement (agenda,
+  // Gmail, Drive). `hint` est l'adresse du compte Google, pour que
   // les renouvellements ne demandent jamais de choisir un compte.
   const TOKEN_KEY = "op01_driveToken";
   let loginHint = null;
+  let tokenScope = "";         // portées réellement portées par le jeton en main
   function adoptToken(tok, expiresIn, scope) {
     accessToken = tok;
     // marge de 2 min pour renouveler avant l'expiration réelle
     tokenExpiry = Date.now() + Math.max(60, (Number(expiresIn) || 3600) - 120) * 1000;
     needsAuth = false; rememberSession();
-    try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ t: tok, exp: tokenExpiry, scope: scope || askedScope(), hint: loginHint })); } catch (e) {}
+    // Lecture du Drive : la marque suit ce que Google a réellement accordé. Accord donné
+    // (ici, ou déjà sur un autre appareil) → on la pose, pour que les renouvellements le
+    // redemandent ; accord retiré dans le compte Google → on l'enlève.
+    if (scope) {
+      const lit = hasScope(scope, DRIVE_READ_SCOPE);
+      if (lit !== driveReadGranted()) {
+        try { if (lit) localStorage.setItem(DRIVE_READ_KEY, "1"); else localStorage.removeItem(DRIVE_READ_KEY); } catch (e) {}
+        tokenClient = null; tokenClientScope = null;
+      }
+    }
+    tokenScope = scope || askedScope();
+    try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ t: tok, exp: tokenExpiry, scope: tokenScope, hint: loginHint })); } catch (e) {}
   }
   function dropToken() {
-    accessToken = null; tokenExpiry = 0;
+    accessToken = null; tokenExpiry = 0; tokenScope = "";
     try { localStorage.setItem(TOKEN_KEY, JSON.stringify({ hint: loginHint })); } catch (e) {}
   }
   const scopeCovers = (s) => askedScope().split(" ").every((x) => String(s || "").split(" ").indexOf(x) !== -1);
@@ -82,7 +108,7 @@
       const j = JSON.parse(localStorage.getItem(TOKEN_KEY) || "null");
       if (!j) return;
       loginHint = j.hint || null;
-      if (j.t && j.exp > Date.now() + 30000 && scopeCovers(j.scope)) { accessToken = j.t; tokenExpiry = j.exp; }
+      if (j.t && j.exp > Date.now() + 30000 && scopeCovers(j.scope)) { accessToken = j.t; tokenExpiry = j.exp; tokenScope = j.scope || ""; }
     } catch (e) {}
   })();
 
@@ -154,7 +180,10 @@
       // n'insiste pas pendant une heure, l'utilisateur reprend la main.
       redirectError = p.get("error") || "refus";
       if (silent) { try { localStorage.setItem(SILENT_FAIL_KEY, String(Date.now())); } catch (e) {} }
-      needsAuth = true; clean();
+      // Un accord facultatif refusé (aperçu des pièces) ne déconnecte pas : le jeton
+      // encore valable, repris de l'appareil, reste en service.
+      if (!accessToken) needsAuth = true;
+      clean();
       return false;
     }
     adoptToken(tok, p.get("expires_in"), p.get("scope") || askedScope());
@@ -195,7 +224,7 @@
   // resterait bloqué sur une promesse qui ne se résout pas.
   const SILENT_TIMEOUT = 8000;
   const POPUP_TIMEOUT = 25000;
-  function getToken(interactive) {
+  function getToken(interactive, patience) {
     if (!interactive && tokenPromise) return tokenPromise;
     if (interactive) tokenPromise = null;   // on abandonne toute demande silencieuse en cours
     // `p` est déclaré avant d'être construit : la fonction `done` ci-dessous s'y
@@ -230,7 +259,7 @@
       // Aucune demande ne doit rester en suspens : la fenêtre Google peut ne jamais
       // rendre la main (Safari), auquel cas on bascule sur la redirection.
       setTimeout(() => { if (!settled) { needsAuth = true; done(new Error(interactive ? "La fenêtre Google n'a pas répondu." : "Renouvellement silencieux sans réponse.")); } },
-        interactive ? POPUP_TIMEOUT : SILENT_TIMEOUT);
+        interactive ? (patience || POPUP_TIMEOUT) : SILENT_TIMEOUT);
       try {
         // Un clic explicite force l'affichage de la fenêtre Google : c'est le seul
         // moyen fiable de se ré-autoriser sur Safari.
@@ -365,7 +394,7 @@
       const r = await api("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)");
       const j = await r.json();
       const mail = j && j.user && j.user.emailAddress;
-      if (mail) { loginHint = mail; adoptToken(accessToken, Math.round((tokenExpiry - Date.now()) / 1000) + 120, tokenClientScope); }
+      if (mail) { loginHint = mail; adoptToken(accessToken, Math.round((tokenExpiry - Date.now()) / 1000) + 120, tokenScope || tokenClientScope); }
     } catch (e) {}
   }
   async function findFile() {
@@ -562,6 +591,37 @@
   function disableGmail() {
     try { localStorage.removeItem(GMAIL_KEY); } catch (e) {}
     tokenClient = null; tokenClientScope = null;
+  }
+  // ---- Lecture du Drive (aperçu des pièces dans l'app) ---------------------
+  // Vrai si le jeton en main permet de lire n'importe quel fichier du Drive.
+  const canReadDrive = () => !!accessToken && (hasScope(tokenScope, DRIVE_READ_SCOPE) || hasScope(tokenScope, "https://www.googleapis.com/auth/drive"));
+  // Demande l'accord : explicite, jamais au lancement. Le jeton en main est gardé tant que
+  // le nouveau n'est pas arrivé, donc un refus ne déconnecte rien. Renvoie null quand la
+  // page part chez Google (iPhone, ou `parRedirection`), sinon vrai si l'accord est donné.
+  // L'écran d'accord de Google se lit : on laisse trois minutes avant de conclure à un échec.
+  async function enableDriveRead(parRedirection) {
+    driveReadWanted = true; tokenPromise = null; tokenClient = null; tokenClientScope = null;
+    if (parRedirection || isIOS()) {
+      setStatus("redirection vers Google…");
+      setTimeout(() => { driveReadWanted = false; }, 20000);   // la page n'est pas partie : on n'insiste pas
+      startRedirectAuth();
+      return null;
+    }
+    const avant = needsAuth;
+    try { await getToken(true, 180000); }
+    catch (e) { if (accessToken && Date.now() < tokenExpiry) needsAuth = avant; throw e; }
+    finally { driveReadWanted = false; tokenClient = null; tokenClientScope = null; }
+    return canReadDrive();
+  }
+  // Fichier du Drive pour l'aperçu : les octets, ou un PDF pour les documents Google
+  // (Docs, Sheets, Slides), qui n'ont pas de contenu à télécharger tel quel.
+  async function readForPreview(id) {
+    try { return await readBinary(id); }
+    catch (e) {
+      if (!(e && e.status === 403 && /export|binary content/i.test(e.detail || ""))) throw e;
+      const r = await api(`https://www.googleapis.com/drive/v3/files/${id}/export?mimeType=application%2Fpdf`);
+      return new Uint8Array(await r.arrayBuffer());
+    }
   }
   // Corps des messages : base64url → octets → texte selon le jeu de caractères de la partie.
   function b64urlBytes(s) {
@@ -1203,7 +1263,8 @@
     // est momentanément expiré (il sera renouvelé silencieusement).
     isConnected: () => !!accessToken || hasSession(),
     needsAuth: () => needsAuth,
-    cameBack: () => cameBackFromGoogle || !!mailBack,
+    // Y compris après un refus : l'app rouvre l'écran d'où l'on est parti.
+    cameBack: () => cameBackFromGoogle || !!mailBack || !!redirectError,
     redirecting: () => redirecting,
     lastRedirectError: () => redirectError,
     onBeforeRedirect: (fn) => beforeRedirect.push(fn),
@@ -1244,6 +1305,9 @@
     gmailGranted,
     enableGmail,
     disableGmail,
+    canReadDrive,
+    enableDriveRead,
+    readForPreview,
     readMail,
     readMailById,
     readAttachment,

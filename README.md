@@ -35,7 +35,8 @@ Quatre couches. Les scripts Apps Script n'en sont qu'une ; le cœur du montage, 
    cache `operations01-vNNN`) pour qu'un rechargement remplace l'ancien cache.
 2. **Les données (Drive, copie maîtresse).** Chaque appareil garde une copie locale dans le
    navigateur (hors ligne) ; Drive est la copie durable et partagée. Connexion par identifiant OAuth
-   (`config.js`), portée `drive.file` : l'app ne voit que les fichiers qu'elle a créés. Passage d'un
+   (`config.js`), portée `drive.file` : l'app ne voit que les fichiers qu'elle a créés (plus, si on
+   l'accorde, la lecture seule du Drive pour afficher les pièces — voir « Aperçu des pièces »). Passage d'un
    appareil à l'autre : avant d'écrire, l'app relit la date du fichier distant ; si un autre appareil
    a écrit entre-temps, elle **fusionne** les deux états et conserve les deux versions en copies
    « conflit ». Sauvegarde datée quotidienne par appareil, 14 conservées (détails plus bas).
@@ -63,6 +64,7 @@ dépôts, deux commits. GitHub Pages publie l'app, le Mac mini publie les `.gs`.
 | `manifest.webmanifest` | Déclare l'app à Chrome (nom, icônes, mode plein écran) → rend l'app **installable** |
 | `service-worker.js` | Met l'app en cache → **fonctionnement hors ligne** |
 | `icons/` | Icônes de l'application |
+| `apercu.js` | Aperçu d'une pièce (facture, reçu) dessiné par l'app : PDF page par page, photo, agrandissement |
 | `rapprochement.js` | Moteur du rapprochement bancaire : pur calcul, sans réseau ni affichage (testable seul) |
 | `rapprochement-ui.js` | Écran Finances → Rapprochement |
 | `CONTRAT-QUALIFICATIONS.md` | Format du fichier de lecture des justificatifs (`choice-qualifications.json`) |
@@ -124,9 +126,11 @@ Par défaut, les données sont dans le navigateur. Pour les stocker **sur votre 
 4. Dans l'app, en bas de la barre latérale : **« Se connecter à Google Drive »** → autorisez.
    Un fichier `operations01-data.json` est créé dans votre Drive et mis à jour automatiquement.
 
-> À savoir : la portée demandée est **drive.file** — l'app n'accède **qu'au fichier qu'elle
+> À savoir : la portée demandée est **drive.file** — l'app n'accède **qu'aux fichiers qu'elle
 > crée**, rien d'autre dans votre Drive. Le navigateur garde une copie locale (hors ligne) ;
-> Drive est la copie durable et partagée entre navigateurs.
+> Drive est la copie durable et partagée entre navigateurs. Deux accords facultatifs, en lecture
+> seule, ne sont demandés que sur un geste explicite : Gmail (« Relier Gmail ») et la lecture du
+> Drive (« Autoriser l'aperçu », pour afficher les factures dans l'app).
 
 **Où sont les fichiers.** L'app crée ses fichiers à la racine du Drive ; le script
 `appsscript-mails.gs` les range ensuite dans le dossier `soft/src-json` (constante `DOSSIER_JSON`),
@@ -222,6 +226,31 @@ prise dans l'app, et note ce qu'il a fait dans `ranges`.
 `Justificatifs/Reçus mails` les reçus qui n'existent que dans le corps d'un mail, range les copies
 demandées dans `Justificatifs/Doublons` (ou `Écartés`), et ne relit que les factures nouvelles ou
 modifiées.
+
+## Aperçu des pièces dans l'app (v171)
+
+Partout où une facture ou un reçu s'affiche (volet du rapprochement, volet d'une transaction,
+fenêtres d'aperçu, pièce jointe d'un mail), c'est l'app qui dessine la pièce (`apercu.js`) : un PDF
+page par page avec pdf.js (15 pages au plus, la suite dans Drive), une photo telle quelle. On
+agrandit en touchant la page ou le bouton « + » ; l'agrandissement et le défilement sont gardés
+quand l'écran se redessine, et les six dernières pièces ouvertes restent en mémoire.
+
+**Pourquoi.** Jusqu'à la v170, l'aperçu était le cadre « /preview » de Google. Ce cadre n'affiche un
+fichier privé que si le navigateur lui laisse ses cookies dans une page tierce : Safari (iPhone,
+iPad, Mac) et Firefox les bloquent, et Google répondait par une page d'erreur « 400 » à la place
+de la facture.
+
+**L'accord « lecture du Drive ».** Les fichiers créés par l'app se lisent d'emblée. Les autres
+(factures rangées à la main, reçus déposés par les scripts) lui sont invisibles avec `drive.file` :
+la première fois, une carte propose **« Autoriser l'aperçu »**. Ce bouton demande à Google la portée
+`drive.readonly` — lecture seule de tout le Drive, aucune écriture ni suppression possible. Un
+accord par appareil ; sur iPhone la page part chez Google puis l'app se rouvre sur la même pièce
+(l'onglet et le volet ouverts sont mémorisés pour tout aller-retour chez Google). Refuser ne
+déconnecte rien : la carte reste, avec « Ouvrir dans Drive ». L'accord se retire dans le compte
+Google (Sécurité → Accès tiers) ; l'app le constate au renouvellement suivant du jeton.
+Sur Chrome et Edge, tant que l'accord n'est pas donné, le cadre Google reste affiché (il y
+fonctionne), avec un lien discret pour passer à l'aperçu de l'app. Les scripts Google ne sont pas
+concernés : aucune portée nouvelle de leur côté.
 
 ## Transactions : la vue façon Pennylane (Finances → Transactions)
 

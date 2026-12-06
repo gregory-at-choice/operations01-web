@@ -634,7 +634,27 @@ label.field.inline-check > span { margin-bottom: 0; }
 .justif-row { border-top: 1px solid var(--line); } .justif-row:first-of-type { border-top: 0; }
 .justif-right { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .justif-right .chip { max-width: 100%; white-space: normal; text-align: left; }
-.justif-frame { width: 100%; height: 60vh; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+/* Aperçu d'une pièce, dessiné par l'app (apercu.js) : pages en images, agrandissement au toucher. */
+.apercu { position: relative; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); overflow: hidden; }
+.apercu-pages { position: absolute; inset: 0; overflow: auto; -webkit-overflow-scrolling: touch; touch-action: manipulation; padding: 8px; }
+.apercu-page { display: block; width: 100%; height: auto; margin: 0 auto 8px; background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(0,0,0,.14); cursor: zoom-in; -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
+.apercu-page:last-child { margin-bottom: 0; }
+.apercu-pages.zoom .apercu-page { width: 250%; max-width: none; cursor: zoom-out; }
+.apercu-suite { text-align: center; font-size: 12px; padding: 4px 0 2px; }
+.apercu-outils { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; align-items: center; pointer-events: none; }
+.apercu-btn, .apercu-n { background: rgba(20,32,31,.62); color: #fff; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); border-radius: 999px; }
+.apercu-btn { pointer-events: auto; width: 36px; height: 36px; border: 0; padding: 0; font-size: 22px; line-height: 1; font-weight: 500; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.apercu-n { font-size: 12px; padding: 4px 10px; }
+.apercu-msg { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 16px 20px; text-align: center; overflow: auto; }
+.apercu-titre { font-weight: 600; font-size: 16px; }
+.apercu-texte { font-size: 13px; line-height: 1.45; max-width: 400px; }
+.apercu-actions { gap: 8px; flex-wrap: wrap; justify-content: center; margin-top: 2px; }
+.apercu-roue { width: 24px; height: 24px; border-radius: 50%; border: 2.5px solid var(--line); border-top-color: var(--primary); animation: apercu-tourne .8s linear infinite; }
+@keyframes apercu-tourne { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .apercu-roue { animation-duration: 2.4s; } }
+.apercu-cadre { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - 32px); border: 0; background: #fff; }
+.apercu-note { position: absolute; left: 0; right: 0; bottom: 0; height: 32px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 12px; border-top: 1px solid var(--line); background: var(--card); }
+.apercu-lien { border: 0; background: none; padding: 0; color: var(--primary); font: inherit; cursor: pointer; text-decoration: underline; }
 .chip.chip-ok { border-color: rgba(77,200,187,.6); background: rgba(77,200,187,.12); }
 
 /* Projets terminés : volet replié sous la liste */

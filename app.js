@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v170";
+const APP_VERSION = "v171";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -440,6 +440,7 @@ function render() {
     renderNav();
     content.innerHTML = sec.fn();
     wire();
+    apercuHydrate(content);
     renderNotifBell();
     applyFocus(content);
     if (keepNote) { const ta = content.querySelector("[data-jn-text]"); if (ta) { try { ta.focus({ preventScroll: true }); ta.setSelectionRange(keepNote.sel[0], keepNote.sel[1]); ta.scrollTop = keepNote.top; } catch (e) {} } }
@@ -6046,12 +6047,13 @@ async function openJustifPreview(inv, m, att) {
   }
   const box = document.querySelector(".justif-preview"); if (!box) return;
   box.className = "justif-preview"; box.style.padding = "0"; box.style.textAlign = "left";
-  box.innerHTML = (isImg ? `<img src="${entry.url}" alt="" style="max-width:100%;max-height:60vh;display:block;margin:0 auto"/>` : `<iframe class="justif-frame" src="${entry.url}" title="Aperçu"></iframe>`)
+  box.innerHTML = apercuHtml("pj:" + key, { hauteur: "60vh", lien: false, octets: entry.bytes })
     + `<div class="inline" style="gap:8px;flex-wrap:wrap;margin-top:10px">
         <button class="btn small" data-justif-confirm>${icon("check")} Rapprocher</button>
         <a class="btn ghost small" href="${entry.url}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans un onglet</a>
         <a class="btn ghost small" href="${esc(gmailMsgLink(m.id))}" target="_blank" rel="noopener">${icon("mail")} Ouvrir le mail</a>
         <span class="muted" style="font-size:12px">Rapprocher : le fichier est déposé sur ton Drive (dossier Justificatifs) et rattaché à l'écriture.</span></div>`;
+  apercuHydrate(box);
   const ok = document.querySelector("[data-justif-confirm]");
   if (ok) ok.onclick = async () => {
     ok.disabled = true; ok.textContent = "Dépôt sur le Drive…";
@@ -6067,11 +6069,12 @@ function openDrivePreview(inv, f) {
     <div class="muted" style="font-size:13px;margin-bottom:8px">${esc(f.nom || "")}${mail ? ` · reçu par mail de ${esc(expediteurCourtApp(mail.de))} · ${esc(mail.sujet || "")}` : ` · ${esc(f.dossier || "Drive")}`}
       · montant lu <strong>${euros(f.montant)}</strong>${f.date ? ` · daté du ${esc(fmtDate(f.date))}${dd != null ? ` (${dd >= 0 ? "+" : ""}${dd} j par rapport au paiement)` : ""}` : ""}
       · pour <strong>${esc(inv.title || "")}</strong> ${euros(inv.amount)} du ${esc(fmtDate(inv.paymentDate || inv.startDate))}</div>
-    <iframe class="justif-frame" src="https://drive.google.com/file/d/${encodeURIComponent(f.fileId)}/preview" title="Aperçu" allow="autoplay"></iframe>
+    ${apercuHtml(f.fileId, { hauteur: "60vh", lien: false })}
     <div class="inline" style="gap:8px;flex-wrap:wrap;margin-top:10px">
       <button class="btn small" data-drive-confirm>${icon("check")} Rapprocher</button>
       <a class="btn ghost small" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans Drive</a>
       ${mail && mail.mail ? `<a class="btn ghost small" href="${esc(gmailMsgLink(mail.mail))}" target="_blank" rel="noopener">${icon("mail")} Ouvrir le mail</a>` : ""}</div>`);
+  apercuHydrate();
   document.querySelectorAll("[data-modal-close]").forEach((b) => b.onclick = closeModal);
   const ok = document.querySelector("[data-drive-confirm]");
   if (ok) ok.onclick = () => { applyFacture(inv, f); closeModal(); toast("Justificatif rapproché ✓"); render(); };
@@ -6374,7 +6377,7 @@ function txDrawerHtml() {
     const cands = txOpsForFacture(f);
     return `<div class="tx-overlay" data-tx-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")} · ${f.date ? esc(fmtDate(f.date)) : "date inconnue"} · <strong>${euros(f.montant)}</strong></div></div><button class="btn ghost small" data-tx-close>${icon("x")}</button></div>
       <div class="tx-drawer-body">
-        <iframe class="justif-frame" style="height:42vh" src="https://drive.google.com/file/d/${encodeURIComponent(f.fileId)}/preview" title="Aperçu"></iframe>
+        ${apercuHtml(f.fileId, { hauteur: "42vh", lien: false })}
         <div class="inline" style="gap:8px;margin:8px 0"><a class="btn ghost small" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans Drive</a></div>
         <div class="section-h">Transactions qui pourraient correspondre</div>
         ${cands.length ? cands.map((c) => `<div class="tx-cand"><div class="grow"><div class="tx-label">${esc(bankOpLabel(c.op))}</div><div class="tx-sub">${esc(fmtDate(c.op.date))} · ${esc((c.op._titulaire || c.op._compte || "").slice(0, 24))} · <span class="${c.op.montant >= 0 ? "pos" : "neg"}">${euros(c.op.montant)}</span>${Math.abs(Math.abs(c.op.montant) - f.montant) < 0.005 ? " · montant identique" : ""}</div></div><button class="btn small" data-tx-link-op="${esc(c.op.id)}|${esc(f.fileId)}">Relier</button></div>`).join("") : `<div class="muted" style="font-size:13px">Aucune opération au montant proche dans les relevés lus. Le paiement n'est peut-être pas encore sur un relevé, ou il a été réglé autrement.</div>`}
@@ -6385,14 +6388,14 @@ function txDrawerHtml() {
   let justif = "";
   if (inv && inv.receiptUrl) {
     const fid = driveIdOf(inv.receiptUrl) || inv.receiptFileId || inv.bankFactureId || "";
-    justif = `${fid ? `<iframe class="justif-frame" style="height:46vh" src="https://drive.google.com/file/d/${encodeURIComponent(fid)}/preview" title="Justificatif"></iframe>` : `<div class="muted" style="font-size:13px">Lien externe : <a href="${esc(inv.receiptUrl)}" target="_blank" rel="noopener">${esc(inv.receiptUrl.slice(0, 60))}</a></div>`}
+    justif = `${fid ? apercuHtml(fid, { hauteur: "46vh", lien: false }) : `<div class="muted" style="font-size:13px">Lien externe : <a href="${esc(inv.receiptUrl)}" target="_blank" rel="noopener">${esc(inv.receiptUrl.slice(0, 60))}</a></div>`}
       <div class="inline" style="gap:8px;margin-top:8px;flex-wrap:wrap"><a class="btn ghost small" href="${esc(inv.receiptUrl)}" target="_blank" rel="noopener">${icon("external")} Ouvrir</a><button class="btn ghost small" data-tx-unmatch="${inv.id}">Détacher</button></div>`;
   } else {
     const cands = txCandidates(op);
     const js = inv ? justifSearch[inv.id] : null;
     const prev = txPreview ? banqueFactures().find((x) => x.fileId === txPreview) : null;
     justif = `${inv && inv.noReceipt ? `<div style="margin-bottom:10px"><button class="btn ghost small" data-tx-needreceipt="${inv.id}">Un justificatif est finalement attendu</button></div>` : ""}
-      ${prev ? `<div class="tx-prevbox"><div class="inline" style="gap:8px"><strong class="grow">${esc(prev.fournisseur || prev.nom || "")}</strong><button class="btn small" data-tx-link="${esc(op.id)}|${esc(prev.fileId)}">${icon("check")} Relier à cette transaction</button><button class="btn ghost small" data-tx-preview="">${icon("x")}</button></div><iframe class="justif-frame" style="height:40vh;margin-top:6px" src="https://drive.google.com/file/d/${encodeURIComponent(prev.fileId)}/preview" title="Aperçu"></iframe></div>` : ""}
+      ${prev ? `<div class="tx-prevbox"><div class="inline" style="gap:8px"><strong class="grow">${esc(prev.fournisseur || prev.nom || "")}</strong><button class="btn small" data-tx-link="${esc(op.id)}|${esc(prev.fileId)}">${icon("check")} Relier à cette transaction</button><button class="btn ghost small" data-tx-preview="">${icon("x")}</button></div><div style="margin-top:6px">${apercuHtml(prev.fileId, { hauteur: "40vh" })}</div></div>` : ""}
       <div class="section-h" style="margin-top:${prev ? 10 : 0}px">Rapprochements proposés</div>
       ${cands.length ? cands.map((c) => `<div class="tx-cand ${txPreview === c.f.fileId ? "active" : ""}"><div class="grow"><div class="tx-label">${esc(c.f.fournisseur || c.f.nom || "Facture")}</div><div class="tx-sub">${esc(c.f.nom || "")} · ${c.f.date ? esc(fmtDate(c.f.date)) : "sans date"} · <strong>${euros(c.f.montant)}</strong>${c.loose ? " · montant ou tiers proche" : " · montant identique"}</div></div><button class="btn ghost small" data-tx-preview="${esc(c.f.fileId)}">Aperçu</button><button class="btn small" data-tx-link="${esc(op.id)}|${esc(c.f.fileId)}">Relier</button></div>`).join("") : `<div class="muted" style="font-size:13px">Aucune facture du Drive au montant ${euros(Math.abs(op.montant))} autour du ${esc(fmtDate(op.date))}.</div>`}
       <div class="section-h">Autres moyens</div>
@@ -9457,17 +9460,31 @@ if (window.DriveSync && DriveSync.setSilentGate) DriveSync.setSilentGate(() => {
   if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || "")) return false;
   return Date.now() - lastActivity > 20000;
 });
+// Dans Finances, on retient aussi l'onglet et la pièce ou l'opération ouverte : après un
+// aller-retour chez Google (renouvellement, ou accord pour l'aperçu), on retrouve la même pièce.
 if (window.DriveSync && DriveSync.onBeforeRedirect) DriveSync.onBeforeRedirect(() => {
-  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ view, t: Date.now() })); } catch (e) {}
+  try { localStorage.setItem(VIEW_KEY, JSON.stringify({ view, t: Date.now(), fin: view.section === "finances" ? { financeTab, txOpen, txPreview, rapTab, rapOpen, rapApercu } : null })); } catch (e) {}
 });
 (function restoreViewAfterRedirect() {
   if (!(window.DriveSync && DriveSync.cameBack && DriveSync.cameBack())) return;
   try {
     const j = JSON.parse(localStorage.getItem(VIEW_KEY) || "null");
     localStorage.removeItem(VIEW_KEY);
-    if (j && j.view && Date.now() - (j.t || 0) < 10 * 60000 && SECTIONS.some((s) => s.id === j.view.section)) { view = j.view; render(); }
+    if (j && j.view && Date.now() - (j.t || 0) < 10 * 60000 && SECTIONS.some((s) => s.id === j.view.section)) {
+      view = j.view;
+      const f = j.view.section === "finances" && j.fin;
+      if (f) {
+        const texte = (v) => (typeof v === "string" && v ? v : null);
+        if (texte(f.financeTab)) financeTab = f.financeTab;
+        txOpen = texte(f.txOpen); txPreview = texte(f.txPreview);
+        if (texte(f.rapTab)) rapTab = f.rapTab;
+        rapOpen = texte(f.rapOpen); rapApercu = texte(f.rapApercu);
+      }
+      render();
+    }
   } catch (e) {}
 })();
+apercuRetour();
 if (window.DriveSync) DriveSync.onStatus((s) => {
   const el = document.getElementById("driveStatus");
   if (el) el.textContent = s;
