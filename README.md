@@ -310,6 +310,10 @@ Un achat documenté par plusieurs fichiers (facture et reçu de carte) est compt
 
 **Budget.** Le suivi des charges ne compte plus les recettes sans catégorie dans la ligne « À catégoriser » : le total du budget des charges est de nouveau celui du compte de résultat.
 
+## Présentation : règles de style rétablies (v175)
+
+Un bloc de `styles.css` avait disparu par accident à la v71. Depuis, plusieurs éléments s'affichaient avec le style par défaut du navigateur : le bouton « ‹ retour » des fiches, la cloche de notifications et sa pastille, la barre Drive du menu (qui n'était plus ancrée en bas), les barres d'avancement des projets, les pastilles de compteur et d'alerte, les titres de section, les lignes de mails. Ces règles sont rétablies telles quelles ; celles des écrans refaits depuis (brief du matin, entrées d'historique) ne le sont pas. Le bandeau « Installer choice », rétabli en v174, est masqué tant que le navigateur ne propose pas l'installation et ne laisse plus défiler la page.
+
 ## Déploiement des scripts Google : par le Mac mini, plus de copier-coller
 
 Règles pour modifier un `.gs` (détail dans `CONTRAT-DEPLOIEMENT.md`, section 5) : incrémenter

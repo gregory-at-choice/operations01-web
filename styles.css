@@ -543,6 +543,68 @@ label.field.inline-check > span { margin-bottom: 0; }
   .brief-main { flex-basis: 100%; white-space: normal; }
   .brief-meta { margin-left: auto; }
 }
+/* ---- Règles rétablies en v175 : ce bloc avait disparu par accident à la v71 (refonte du brief). Sans lui, le bouton
+   « retour », la cloche de notifications, la barre Drive du menu, les barres d'avancement, les pastilles et les titres de
+   section s'affichaient avec le style par défaut du navigateur. Les entrées d'historique et le brief, refaits depuis,
+   n'en font pas partie ; le bandeau d'installation est rétabli plus bas (v174). ---- */
+.timer { font-variant-numeric: tabular-nums; font-weight: 600; }
+.section-h { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 22px 0 8px; }
+.back { background: none; border: none; color: var(--primary); font-size: 15px; cursor: pointer; padding: 4px 0; margin-bottom: 8px; display: inline-flex; align-items: center; gap: 6px; }
+.drivebar { margin-top: auto; padding: 12px 10px 4px; border-top: 1px solid var(--line); }
+/* Fiche projet : gestion de projet (tableau), correspondance, boîtes mail */
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.pm-table { width: 100%; border-collapse: separate; border-spacing: 0 6px; min-width: 720px; }
+.pm-table th { text-align: left; font-size: 11px; color: var(--muted); font-weight: 600; padding: 0 10px 2px; text-transform: uppercase; letter-spacing: .02em; }
+.pm-table td { background: var(--card); padding: 8px 10px; vertical-align: top; box-shadow: var(--shadow); }
+.pm-table td:first-child { border-radius: 10px 0 0 10px; }
+.pm-table td:last-child { border-radius: 0 10px 10px 0; }
+.pm-table tr.done td { opacity: .6; }
+.pm-table tr.done .pm-title input { text-decoration: line-through; }
+.pm-table tr.pm-section td { background: transparent; box-shadow: none; padding: 10px 4px 0; font-weight: 700; }
+.pm-table tr.pm-section input { font-weight: 700; font-size: 14px; }
+.pm-table tr.pm-section .btn { white-space: nowrap; }
+.pm-title { min-width: 220px; }
+.pm-title .flat-input { width: 100%; font-weight: 600; }
+.pm-note { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.35; }
+.pm-origin { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.pm-tag { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); text-decoration: none; white-space: nowrap; }
+a.pm-tag { color: var(--primary); }
+.pm-due input[type=date] { padding: 6px 8px; font-size: 13px; }
+.pm-dl { font-size: 11px; margin-top: 3px; font-weight: 600; white-space: nowrap; }
+.pm-prog select { padding: 6px 8px; font-size: 13px; width: 90px; }
+.pm-bar { height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 6px; }
+.pm-bar-fill { height: 100%; background: linear-gradient(90deg, var(--primary), var(--positive)); border-radius: 999px; }
+.pm-time { white-space: nowrap; }
+.pm-time .timer { font-size: 12px; margin-right: 4px; }
+.pm-x { width: 34px; }
+.pm-alert { display: inline-block; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--bg); }
+.pm-alert.late { background: rgba(210,60,60,.12); color: #b03030; }
+.pm-alert.soon { background: rgba(233,219,101,.3); color: #7a6b17; }
+.pm-alert.none { color: var(--muted); }
+.pm-alert.ok { background: rgba(77,200,187,.2); color: #1f8074; }
+.kb-mission.flat-input { font-size: 11px; color: var(--muted); padding: 0; margin-top: 2px; width: 100%; }
+.mail-row { align-items: flex-start; }
+.mail-snippet { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.4; }
+.pm-tag.mail-unread { background: rgba(24,193,216,.18); color: #0e7f90; font-weight: 700; }
+.mail-sel { width: auto; max-width: 220px; padding: 5px 8px; font-size: 12px; }
+.mail-actions { display: flex; flex-direction: column; gap: 2px; align-items: flex-end; }
+.mb-steps { padding-left: 20px; font-size: 14px; line-height: 1.6; }
+.mb-steps code { background: var(--bg); padding: 2px 6px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+@media (max-width: 720px) { .mail-actions { flex-direction: row; flex-wrap: wrap; } }
+/* Cloche de notifications (menu et barre d'onglets) */
+.brand .grow { flex: 1; }
+.notif-bell { position: relative; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line); background: var(--bg);
+  cursor: pointer; font-size: 16px; padding: 0; line-height: 1; }
+.notif-bell.has { border-color: var(--primary); background: rgba(24,193,216,.12); }
+.notif-badge { position: absolute; top: -6px; right: -6px; background: #d23c3c; color: #fff; font-size: 10px; font-weight: 700;
+  border-radius: 999px; padding: 2px 6px; line-height: 1; }
+.tab-bell.has { color: var(--primary); }
+/* Processus proposé : étapes cochables */
+.ev-steps { margin-top: 8px; display: flex; flex-direction: column; gap: 2px; }
+.ev-step { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 3px 0; cursor: pointer; }
+.ev-step input { width: auto; margin: 0; }
+.ev-step.done .grow { text-decoration: line-through; color: var(--muted); }
+
 /* Digest du fil Bluesky sous le brief */
 .brief-fil { margin: -6px 0 14px; padding: 10px 16px; }
 .brief-fil > summary { cursor: pointer; font-size: 14px; font-weight: 600; }
