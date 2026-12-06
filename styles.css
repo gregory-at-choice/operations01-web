@@ -993,7 +993,7 @@ label.field.inline-check > span { margin-bottom: 0; }
 .rap-click { cursor: pointer; border-radius: 8px; }
 .rap-click + .rap-click { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); border-radius: 0; }
 .rap-file { padding: 3px 0; font-size: 14px; overflow-wrap: anywhere; }
-.rap-file a, .rap-table td > a { color: inherit; text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.rap-file a, .rap-table td > a, .immo-table td > a { color: inherit; text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 3px; }
 .rap-file a:hover, .rap-table td > a:hover { color: var(--primary); text-decoration-color: currentColor; }
 .rap-file .tx-badge { margin-right: 4px; }
 .tx-cand > .grow, .rap-bar > .grow { flex: 1; min-width: 0; }
@@ -1003,6 +1003,47 @@ label.field.inline-check > span { margin-bottom: 0; }
 .rap-choix .field { margin: 0; }
 .rap-alerte { border: 1px solid #f0b3b3; margin-bottom: 10px; font-size: 14px; }
 .rap-manque { margin-top: 12px; padding: 9px 12px; border-radius: 10px; background: #fde8c8; color: #8a4b00; font-size: 13px; line-height: 1.4; }
+/* v174 — comptabiliser une facture sans transaction ; immobilisations et amortissements */
+.tx-drawer-head > .grow { min-width: 0; overflow-wrap: anywhere; }   /* un nom de fichier long ne pousse plus la croix hors de l'écran */
+.tx-drawer-head > .btn { flex-shrink: 0; }
+.compta { margin-top: 4px; }
+.compta label.field, .compta .field { display: block; margin: 10px 0; }
+.compta .field > span { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; }
+.compta-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.compta-2 .field { margin: 6px 0; }
+.compta input:disabled { opacity: .65; }
+.compta-val { padding: 9px 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.compta-note { padding: 9px 12px; border-radius: 10px; background: var(--bg); color: var(--muted); font-size: 13px; line-height: 1.45; }
+.compta-aide { font-size: 12px; line-height: 1.4; margin: -2px 0 8px; }
+.compta-chip { margin: 0 0 8px; font-size: 13px; color: var(--primary); border-color: var(--primary); background: none; }
+.compta .chip-row .chip { font-size: 13px; }
+.compta-action { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
+.compta-action .btn { flex-shrink: 0; }
+.compta-action .btn[disabled] { opacity: .35; cursor: default; }
+.compta-action .muted { font-size: 13px; line-height: 1.4; }
+.compta-pied { display: flex; align-items: center; gap: 10px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.4; }
+.compta-pied .btn { flex-shrink: 0; white-space: nowrap; }
+.immo-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.immo-table th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.immo-table td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); }
+.immo-table tr:last-child td { border-bottom: 0; }
+.immo-table .num { text-align: right; padding-right: 0; padding-left: 8px; white-space: nowrap; }
+.immo-table .immo-total td { font-weight: 600; border-top: 1px solid var(--line); }
+.amort-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 6px; }
+.compta .immo-table { margin: 4px 0 8px; }
+/* Bandeau d'installation : masqué tant que le navigateur ne propose pas l'installation (règle perdue en septembre —
+   le bandeau s'affichait sans mise en forme sous l'app et laissait défiler la page de quelques dizaines de pixels). */
+.install-banner {
+  position: fixed; left: 12px; right: 12px; bottom: calc(142px + env(safe-area-inset-bottom, 0px)); z-index: 30;
+  background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow);
+  padding: 12px 14px; display: none; align-items: center; gap: 12px;
+}
+@media (min-width: 721px) { .install-banner { left: auto; right: 22px; width: 340px; bottom: 96px; } }   /* au-dessus du bouton vocal */
+@media (max-width: 720px) {
+  .compta-action { flex-direction: column; align-items: stretch; }
+  .compta-action .btn { justify-content: center; }
+  .compta-pied { flex-direction: column; align-items: flex-start; }
+}
 .rap-kv { width: 100%; border-collapse: collapse; font-size: 13px; }
 .rap-kv td { padding: 5px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .rap-kv td:first-child { width: 110px; padding-right: 10px; }

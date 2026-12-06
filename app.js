@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v173";
+const APP_VERSION = "v174";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -318,7 +318,40 @@ const contactName = (c) => `${c.firstName || ""} ${c.lastName || ""}`.trim() || 
 
 // ----------------------------- Finances (calculs) -----------------------------
 const invTTC = (v) => (v.amount || 0) * (1 + (v.vatRate || 0) / 100);
-function invNature(v) { const cat = state.categories.find((c) => c.name === v.categoryName); return cat ? cat.nature : (v.direction === "recette" ? "produit" : "charge"); }
+// ---- Immobilisations et amortissements ----
+// Un achat durable (ordinateur, mobilier, véhicule, logiciel…) n'est pas une charge de l'exercice : il sort du
+// compte de résultat et y revient par fractions, les dotations aux amortissements. L'écriture porte alors
+// amort = { years, start } : amortissement linéaire sur `years` années à compter de la mise en service `start`,
+// au prorata du temps en mois de 30 jours (année de 360 jours). La base amortie est le montant HT de l'écriture ;
+// l'exercice est l'année civile. Tout se calcule en centimes : la somme des dotations est exactement la base.
+const DOTATIONS = "Dotations aux amortissements", IMMOS = "Immobilisations (achats amortis)";
+const invImmo = (v) => !!(v && v.amort && v.direction === "depense" && Number(v.amort.years) > 0 && (v.amount || 0) > 0);
+const amortStart = (v) => { const d = String((v.amort && v.amort.start) || v.startDate || "").slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : ""; };
+// Amortissement cumulé à la fin du mois m de l'année y (m = 12 : fin de l'exercice), en centimes.
+function amortCents(v, y, m) {
+  const s = invImmo(v) ? amortStart(v) : ""; if (!s) return 0;
+  const jours = (y - +s.slice(0, 4)) * 360 + (m - +s.slice(5, 7)) * 30 + 31 - Math.min(30, +s.slice(8, 10));
+  const duree = Math.round(Number(v.amort.years) * 360), base = Math.round((v.amount || 0) * 100);
+  return jours <= 0 ? 0 : jours >= duree ? base : Math.round(base * jours / duree);
+}
+// Dernier exercice pris en compte quand aucune période n'est choisie (« Tout ») : celui en cours, ou plus tard si des écritures sont datées au-delà.
+const amortHorizon = () => state.invoices.reduce((t, v) => Math.max(t, +String(v.startDate || "").slice(0, 4) || 0), new Date().getFullYear());
+// Dotation d'une écriture sur une période : un mois (m de 1 à 12), l'exercice entier (m = 0), ou tout (y = 0).
+function amortDotation(v, y, m) {
+  if (!y) return amortCents(v, amortHorizon(), 12) / 100;
+  return (amortCents(v, y, m || 12) - (m > 1 ? amortCents(v, y, m - 1) : amortCents(v, y - 1, 12))) / 100;
+}
+// Total des dotations de la période, toutes immobilisations confondues.
+const dotations = (y, m) => state.invoices.reduce((t, v) => t + (invImmo(v) ? Math.round(amortDotation(v, y, m) * 100) : 0), 0) / 100;
+// Plan d'amortissement d'une écriture, exercice par exercice : dotation, cumul, valeur nette.
+function amortPlan(v) {
+  const s = invImmo(v) ? amortStart(v) : "", out = []; if (!s) return out;
+  const base = Math.round((v.amount || 0) * 100);
+  for (let y = +s.slice(0, 4), avant = 0; avant < base && out.length < 80; y++) { const c = amortCents(v, y, 12); out.push({ year: y, dotation: (c - avant) / 100, cumul: c / 100, net: (base - c) / 100 }); avant = c; }
+  return out;
+}
+// Nature d'une écriture : celle de sa catégorie. Un achat immobilisé est hors résultat (seules ses dotations y entrent).
+function invNature(v) { if (invImmo(v)) return "bilan"; const cat = state.categories.find((c) => c.name === v.categoryName); return cat ? cat.nature : (v.direction === "recette" ? "produit" : "charge"); }
 function invCashDate(v) {
   if (v.status === "payee" && v.paymentDate) return parseDate(v.paymentDate);
   if (v.hasDueDate && v.dueDate) return parseDate(v.dueDate);
@@ -5090,22 +5123,34 @@ const MOIS_LONG_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "ju
 function fiscalYears() {
   const ys = new Set(state.invoices.map((v) => invDay(v).slice(0, 4)).filter((x) => /^\d{4}$/.test(x)));
   ys.add(String(thisYear()));
+  // Un exercice sans facture peut porter une dotation aux amortissements : il se choisit aussi.
+  const fin = amortHorizon();
+  state.invoices.filter(invImmo).forEach((v) => { const s = amortStart(v); for (let y = +s.slice(0, 4); s && y <= fin && amortCents(v, y - 1, 12) < Math.round((v.amount || 0) * 100); y++) ys.add(String(y)); });
   return [...ys].sort().reverse().map(Number);
 }
+// Lignes du compte de résultat d'une période, par catégorie. Un achat immobilisé n'est pas une charge : il figure
+// hors résultat, et les charges reçoivent la ligne « Dotations aux amortissements » de la période.
 function cdrLinesIn(nature, y, m) {
   const map = {};
-  state.invoices.filter((v) => invNature(v) === nature && inYearMonth(invDay(v), y, m)).forEach((v) => { const k = v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
+  state.invoices.filter((v) => invNature(v) === nature && inYearMonth(invDay(v), y, m)).forEach((v) => { const k = invImmo(v) ? IMMOS : v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
+  if (nature === "charge") { const d = dotations(y, m); if (d) map[DOTATIONS] = (map[DOTATIONS] || 0) + d; }
   return Object.entries(map).filter(([, val]) => val !== 0).sort((a, b) => b[1] - a[1]);
 }
 const sumLines = (arr) => arr.reduce((t, l) => t + l[1], 0);
 function monthlyPL(y) {
   const out = [];
   for (let m = 1; m <= 12; m++) {
-    let p = 0, c = 0;
+    let p = 0, c = y ? dotations(y, m) : 0;
     state.invoices.forEach((v) => { if (!inYearMonth(invDay(v), y, m)) return; const n = invNature(v); if (n === "produit") p += v.amount || 0; else if (n === "charge") c += v.amount || 0; });
     out.push({ m, produits: p, charges: c });
   }
   return out;
+}
+// Immobilisations en service à la fin de la période : base, dotation de la période, cumul et valeur nette à sa clôture.
+function immobilisations(y, m) {
+  const fy = y || amortHorizon(), fm = y && m ? m : 12, fin = `${fy}-${String(fm).padStart(2, "0")}-31`;
+  return state.invoices.filter((v) => invImmo(v) && amortStart(v) && amortStart(v) <= fin).map((v) => { const c = amortCents(v, fy, fm) / 100; return { v, start: amortStart(v), base: v.amount || 0, dotation: amortDotation(v, y, m), cumul: c, net: Math.round(((v.amount || 0) - c) * 100) / 100 }; })
+    .sort((a, b) => b.start.localeCompare(a.start));
 }
 const periodLabel = (p) => !p.year ? "Toutes périodes" : p.month ? `${MOIS_LONG_FR[p.month - 1]} ${p.year}` : `Exercice ${p.year}`;
 function periodBar(p) {
@@ -5147,13 +5192,19 @@ function financeCDR() {
     ${arr.length ? arr.map((l) => line(l, prevVals[l[0]])).join("") : '<div class="muted" style="padding:6px 0">—</div>'}
     <div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px;gap:10px"><strong class="grow">Total ${title.toLowerCase()}</strong>${prev ? `<span class="muted" style="min-width:90px;text-align:right">${euros(prevTot)}</span>` : ""}<strong style="color:${color};min-width:100px;text-align:right">${euros(tot)}</strong>${prev ? delta(tot, prevTot) : ""}</div></div>`;
   const bilanHtml = bilan.length ? `<div class="section-h">Hors résultat <span class="muted">(mouvements de bilan, non comptés)</span></div><div class="card">${bilan.map((l) => `<div class="inline" style="padding:4px 0"><span class="grow">${esc(l[0])}</span><span class="muted">${euros(l[1])}</span></div>`).join("")}</div>` : "";
+  // Immobilisations : ce qui a quitté les charges, et ce que la période en reprend (les dotations).
+  const immos = immobilisations(y, m), dotP = immos.reduce((t, x) => t + Math.round(x.dotation * 100), 0) / 100;
+  const immoHtml = immos.length ? `<div class="section-h">Immobilisations et amortissements <span class="muted">(${immos.length})</span></div><div class="card" style="padding:6px 12px;overflow-x:auto"><table class="immo-table"><thead><tr><th>Bien</th><th>Mise en service</th><th class="num">Base HT</th><th class="num">Durée</th><th class="num">Dotation ${y ? (m ? MOIS_COURT[m - 1] + " " : "") + y : "cumulée"}</th><th class="num">Amorti</th><th class="num">Valeur nette</th></tr></thead><tbody>
+      ${immos.map((x) => `<tr><td><a href="#" data-open-invoice="${x.v.id}">${esc(x.v.title || "Immobilisation")}</a></td><td>${esc(fmtDate(x.start))}</td><td class="num">${euros(x.base)}</td><td class="num">${esc(String(Number(x.v.amort.years)).replace(".", ","))} an${Number(x.v.amort.years) > 1 ? "s" : ""}</td><td class="num">${euros(x.dotation)}</td><td class="num">${euros(x.cumul)}</td><td class="num"><strong>${euros(x.net)}</strong></td></tr>`).join("")}
+      <tr class="immo-total"><td colspan="2">Total</td><td class="num">${euros(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${euros(dotP)}</td><td class="num">${euros(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${euros(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>
+      <div class="muted" style="font-size:12px;margin:6px 0 4px">Amortissement linéaire, au prorata du temps depuis la mise en service (mois de 30 jours). Ces achats ne sont pas dans les charges : seule leur dotation y entre, ligne « ${DOTATIONS} ».</div></div>` : "";
   const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>`;
   const res = totP - totC, resP = totPP - totCP;
   return `${bar}${y ? plChart(y) : ""}
     <div class="card" style="margin-top:12px"><div class="inline" style="gap:10px"><strong class="grow">Résultat · ${esc(periodLabel(p))}</strong>${prev ? `<span class="muted" style="min-width:90px;text-align:right">${euros(resP)}</span>` : ""}
       <strong style="color:${res >= 0 ? "var(--positive)" : "#d23c3c"};font-size:19px;min-width:100px;text-align:right">${euros(res)}</strong>${prev ? delta(res, resP) : ""}</div>
-      <div class="muted" style="font-size:13px;margin-top:4px">Montants HT, par date de facture. ${prev ? `Colonne de gauche : même période de ${prev}.` : ""} Les mouvements hors résultat (virements entre tes sociétés, remboursements de créances) n'entrent ni dans les produits ni dans les charges.</div></div>
-    ${block("Produits", produits, totP, totPP, pP, "var(--finance)")}${block("Charges", charges, totC, totCP, pC, "var(--alert)")}${bilanHtml}`;
+      <div class="muted" style="font-size:13px;margin-top:4px">Montants HT, par date de facture. ${prev ? `Colonne de gauche : même période de ${prev}.` : ""} Les mouvements hors résultat (virements entre tes sociétés, remboursements de créances${immos.length ? ", achats immobilisés" : ""}) n'entrent ni dans les produits ni dans les charges.</div></div>
+    ${block("Produits", produits, totP, totPP, pP, "var(--finance)")}${block("Charges", charges, totC, totCP, pC, "var(--alert)")}${bilanHtml}${immoHtml}`;
 }
 // ---- TVA : collectée, déductible, à décaisser, par mois ou trimestre, régime des encaissements ou des débits ----
 let tvaPeriod = { year: thisYear(), mode: "trimestre", index: Math.floor(new Date().getMonth() / 3) + 1, regime: "encaissements" };
@@ -5168,9 +5219,11 @@ function tvaCompute(p) {
   const { from, to } = tvaRange(p), inR = (d) => d >= from && d <= to;
   const enc = p.regime === "encaissements";
   const collectee = {}, rows = [];
-  let deductible = 0, baseDed = 0, sansTva = 0, sansTvaMontant = 0;
+  let deductible = 0, baseDed = 0, sansTva = 0, sansTvaMontant = 0, dedImmo = 0, baseImmo = 0;
   state.invoices.forEach((v) => {
-    if (invNature(v) === "bilan") return;
+    // Un achat immobilisé est hors résultat, mais sa TVA reste déductible (CA3, ligne 19).
+    const immo = invImmo(v);
+    if (invNature(v) === "bilan" && !immo) return;
     const rate = Number(v.vatRate) || 0, base = v.amount || 0, tva = Math.round(base * rate) / 100;
     if (v.direction === "recette") {
       const ok = enc ? (v.status === "payee" && inR(invPayDay(v))) : ((v.status === "emise" || v.status === "payee") && inR(invDay(v)));
@@ -5182,11 +5235,12 @@ function tvaCompute(p) {
       if (!ok) return;
       if (!rate) { sansTva++; sansTvaMontant += base; return; }
       deductible += tva; baseDed += base;
-      rows.push({ v, side: "deductible", base, tva, rate });
+      if (immo) { dedImmo += tva; baseImmo += base; }
+      rows.push({ v, side: "deductible", base, tva, rate, immo });
     }
   });
   const totCollectee = Object.values(collectee).reduce((t, c) => t + c.tva, 0);
-  return { from, to, collectee: Object.values(collectee).sort((a, b) => b.rate - a.rate), totCollectee, deductible, baseDed, net: totCollectee - deductible, sansTva, sansTvaMontant, rows };
+  return { from, to, collectee: Object.values(collectee).sort((a, b) => b.rate - a.rate), totCollectee, deductible, baseDed, dedImmo, baseImmo, net: totCollectee - deductible, sansTva, sansTvaMontant, rows };
 }
 function financeTVA() {
   const p = tvaPeriod, r = tvaCompute(p);
@@ -5206,7 +5260,9 @@ function financeTVA() {
     <div class="card"><div style="font-weight:600;margin-bottom:6px">${esc(tvaLabel(p))} · du ${fmtDate(r.from)} au ${fmtDate(r.to)}</div>
       <div class="muted" style="font-size:13px">${p.regime === "encaissements" ? "Régime des encaissements : la TVA est due sur les factures encaissées dans la période (prestations de services)." : "Régime des débits : la TVA est due sur les factures émises dans la période (ventes de biens)."} La TVA déductible est prise sur les dépenses ${p.regime === "encaissements" ? "payées" : "datées"} de la période dont le taux est renseigné.</div></div>
     <div class="section-h">TVA collectée</div><div class="card">${coll}<div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px"><strong class="grow">Total TVA collectée</strong><strong>${euros(r.totCollectee)}</strong></div></div>
-    <div class="section-h">TVA déductible</div><div class="card">${li("Base HT des achats et services", r.baseDed)}${li("TVA déductible", r.deductible, true, "20")}
+    <div class="section-h">TVA déductible</div><div class="card">${r.dedImmo
+      ? li("Base HT des immobilisations", r.baseImmo) + li("TVA déductible sur immobilisations", r.dedImmo, false, "19") + li("Base HT des autres biens et services", r.baseDed - r.baseImmo) + li("TVA déductible sur autres biens et services", r.deductible - r.dedImmo, false, "20") + `<div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px"><strong class="grow">Total TVA déductible</strong><strong>${euros(r.deductible)}</strong></div>`
+      : li("Base HT des achats et services", r.baseDed) + li("TVA déductible", r.deductible, true, "20")}
       ${r.sansTva ? `<div class="muted" style="font-size:12px;margin-top:6px">${r.sansTva} dépense(s) pour ${euros(r.sansTvaMontant)} sans taux de TVA renseigné (importées du relevé) : ouvre-les et indique le taux pour récupérer leur TVA.</div>` : ""}</div>
     <div class="card" style="margin-top:12px"><div class="inline"><strong class="grow">${netLabel} <span class="muted" style="font-size:12px">· CA3 ligne ${r.net >= 0 ? "28" : "25"}</span></strong><strong style="font-size:19px;color:${r.net >= 0 ? "#d23c3c" : "var(--positive)"}">${euros(Math.abs(r.net))}</strong></div>
       <div class="muted" style="font-size:13px;margin-top:4px">À reporter sur impots.gouv, déclaration CA3 de la période. Les lignes indiquées sont celles du formulaire 3310-CA3.</div></div>${detail}`;
@@ -5216,7 +5272,7 @@ function reportTVA() {
   const row = (l, v, tot) => `<tr${tot ? ' class="rep-total"' : ""}><td>${l}</td><td class="num">${repNum(v)}</td></tr>`;
   return `<div class="rep-section">${esc(tvaLabel(p))} · du ${fmtDate(r.from)} au ${fmtDate(r.to)} · régime des ${p.regime}</div>
     <table class="rep-table"><thead><tr><th>TVA collectée</th><th class="num">Montant</th></tr></thead><tbody>${r.collectee.map((c) => row(`Base HT à ${c.rate} %`, c.base) + row(`TVA à ${c.rate} %`, c.tva)).join("")}${row("Total TVA collectée", r.totCollectee, true)}</tbody></table>
-    <table class="rep-table"><thead><tr><th>TVA déductible</th><th class="num">Montant</th></tr></thead><tbody>${row("Base HT", r.baseDed)}${row("TVA déductible", r.deductible, true)}</tbody></table>
+    <table class="rep-table"><thead><tr><th>TVA déductible</th><th class="num">Montant</th></tr></thead><tbody>${r.dedImmo ? row("Base HT des immobilisations", r.baseImmo) + row("TVA sur immobilisations (ligne 19)", r.dedImmo) + row("Base HT des autres biens et services", r.baseDed - r.baseImmo) + row("TVA sur autres biens et services (ligne 20)", r.deductible - r.dedImmo) : row("Base HT", r.baseDed)}${row("TVA déductible", r.deductible, true)}</tbody></table>
     <table class="rep-table"><tbody>${row(r.net >= 0 ? "TVA nette à décaisser (ligne 28)" : "Crédit de TVA (ligne 25)", Math.abs(r.net), true)}</tbody></table>`;
 }
 // ---- Fournisseurs à payer : échéancier, sélection, virement SEPA (pain.001) ----
@@ -5293,15 +5349,18 @@ function setBudget(cat, y, monthly) {
   b.monthly = Number(monthly) || 0; b.updatedAt = Date.now();
   save();
 }
-function realOf(cat, y, m) { return state.invoices.filter((v) => (v.categoryName || "À catégoriser") === cat && inYearMonth(invDay(v), y, m) && invNature(v) !== "bilan").reduce((t, v) => t + (v.amount || 0), 0); }
+// Réel d'une catégorie : ses écritures de résultat (un achat immobilisé n'en est pas), et les dotations pour la ligne des amortissements.
+// `nature` : ne compter que les écritures de cette nature (sans catégorie, une recette n'est pas une charge « à catégoriser »).
+function realOf(cat, y, m, nature) { return state.invoices.filter((v) => (v.categoryName || "À catégoriser") === cat && inYearMonth(invDay(v), y, m) && (nature ? invNature(v) === nature : invNature(v) !== "bilan")).reduce((t, v) => t + (v.amount || 0), 0) + (cat === DOTATIONS && nature !== "produit" ? dotations(y, m) : 0); }
 function budgetMonths(y) { const now = new Date(); return y < now.getFullYear() ? 12 : y > now.getFullYear() ? 0 : now.getMonth() + 1; }
 function budgetRows(y, nature) {
   const names = new Set(state.categories.filter((c) => (c.nature || "charge") === nature).map((c) => c.name));
   state.invoices.forEach((v) => { if (invNature(v) === nature && inYearMonth(invDay(v), y, 0)) names.add(v.categoryName || "À catégoriser"); });
+  if (nature === "charge" && dotations(y, 0)) names.add(DOTATIONS);
   const n = budgetMonths(y), cur = new Date().getMonth() + 1;
   return [...names].sort((a, b) => a.localeCompare(b, "fr")).map((cat) => {
     const b = budgetOf(cat, y), monthly = b ? b.monthly : 0;
-    return { cat, monthly, budgetToDate: monthly * n, real: realOf(cat, y, 0), realMonth: y === thisYear() ? realOf(cat, y, cur) : 0 };
+    return { cat, monthly, budgetToDate: monthly * n, real: realOf(cat, y, 0, nature), realMonth: y === thisYear() ? realOf(cat, y, cur, nature) : 0 };
   }).filter((r) => r.monthly || r.real);
 }
 function financeBudget() {
@@ -5371,6 +5430,41 @@ function financeTresorerie() {
     ${state.accounts.length ? `<div class="section-h">Par compte bancaire</div><div class="card">${state.accounts.map((a) => `<div class="inline" style="padding:5px 0"><span class="grow">${esc(a.name || "Compte")}<span class="muted" style="font-size:12px"> · ${esc(companyName(a.companyId))}</span></span><span class="timer">${euros(accountBalance(a, now))}</span></div>`).join("")}</div>` : ""}
     ${(() => { const t = associates().reduce((s, c) => s + ccaBalance(c.id), 0); return Math.abs(t) > 0.005 ? `<div class="section-h">Comptes courants d'associés</div><div class="card"><div class="inline"><span class="grow">Total dû aux associés</span><span class="timer" style="color:${t >= 0 ? "var(--positive)" : "#d23c3c"}">${euros(t)}</span></div><div class="muted" style="font-size:12px;margin-top:4px">Hors trésorerie : ces sommes n'ont pas transité par les comptes de l'entreprise.</div></div>` : ""; })()}`;
 }
+const invTtcHtml = (v) => `<span class="grow muted">Montant TTC${Number(v.vatRate) ? ` <span style="font-size:13px">· dont TVA ${euros(invTTC(v) - (v.amount || 0))}</span>` : ""}</span><strong>${euros(invTTC(v))}</strong>`;
+const ansLabel = (n) => `${String(Number(n) || 0).replace(".", ",")} an${Number(n) > 1 ? "s" : ""}`;
+// Résumé d'un plan d'amortissement : tableau par exercice (dotation, cumul, valeur nette).
+function amortPlanHtml(plan) {
+  return `<table class="immo-table"><thead><tr><th>Exercice</th><th class="num">Dotation</th><th class="num">Amorti</th><th class="num">Valeur nette</th></tr></thead><tbody>${plan.map((p) => `<tr><td>${p.year}</td><td class="num">${euros(p.dotation)}</td><td class="num">${euros(p.cumul)}</td><td class="num">${euros(p.net)}</td></tr>`).join("")}</tbody></table>`;
+}
+const AMORT_AIDE = "Durées d'usage : 3 ans pour l'informatique et les logiciels, 5 ans pour le mobilier et les véhicules, 10 ans pour les agencements.";
+// Bloc « Amortissement » d'une dépense : charge de l'exercice, ou immobilisation amortie sur plusieurs années.
+function amortBoxHtml(v) {
+  const a = v.amort, plan = amortPlan(v);
+  return `<label class="inline-check" style="margin:0"><input type="checkbox" data-amort-on ${a ? "checked" : ""}/> <span>Immobiliser cet achat et l'amortir</span></label>
+    ${a ? `<div class="amort-grid"><label class="field"><span>Durée (années)</span><input type="number" min="1" max="50" step="1" data-amort="years" value="${esc(a.years || "")}"/></label>
+        <label class="field"><span>Mise en service</span><input type="date" data-amort="start" value="${esc(amortStart(v))}"/></label></div>
+      ${plan.length ? amortPlanHtml(plan) : '<div class="muted" style="font-size:13px">Indique le montant HT et une durée pour voir le plan d\'amortissement.</div>'}
+      <div class="muted" style="font-size:13px;margin-top:8px">Cet achat est sorti des charges : le compte de résultat ne reçoit que la dotation de chaque exercice (linéaire, au prorata du temps depuis la mise en service). Sa TVA reste déductible. ${AMORT_AIDE}${(v.amount || 0) > 0 && (v.amount || 0) < 500 ? " En dessous de 500 € HT, un bien peut rester en charge de l'exercice." : ""}</div>`
+    : `<div class="muted" style="font-size:13px;margin-top:6px">Cette dépense est une charge de l'exercice. Pour un bien durable (ordinateur, mobilier, véhicule, logiciel…), coche la case : l'achat sort du compte de résultat et n'y revient que par ses dotations aux amortissements.</div>`}`;
+}
+function wireAmortBox(box) {
+  const v = state.invoices.find((x) => x.id === box.dataset.amortBox); if (!v) return;
+  const maj = () => { save(); box.innerHTML = amortBoxHtml(v); wireAmortBox(box); };
+  const on = box.querySelector("[data-amort-on]"); if (on) on.onchange = () => { if (on.checked) v.amort = { years: 3, start: "" }; else delete v.amort; maj(); };
+  box.querySelectorAll("[data-amort]").forEach((el) => el.onchange = () => { if (!v.amort) return; if (el.dataset.amort === "years") v.amort.years = Math.min(50, Math.max(0, parseFloat(String(el.value).replace(",", ".")) || 0)); else v.amort.start = el.value; maj(); });
+}
+// Fiche d'une écriture : le TTC et le plan d'amortissement suivent le montant, le taux et la date sans recharger la page.
+function wireInvoiceDetail(c) {
+  const refresh = (id) => { const v = state.invoices.find((x) => x.id === id); if (!v) return; const t = c.querySelector("[data-inv-ttc]"); if (t) t.innerHTML = invTtcHtml(v); const box = c.querySelector("[data-amort-box]"); if (box) { box.innerHTML = amortBoxHtml(v); wireAmortBox(box); } };
+  c.querySelectorAll("[data-amort-box]").forEach(wireAmortBox);
+  c.querySelectorAll("[data-inv-refresh]").forEach((el) => el.addEventListener("change", () => refresh(el.dataset.invRefresh)));
+  // Le taux affiché est arrondi (une TVA lue sur la facture donne un taux au centime près) : on n'écrit que s'il est modifié.
+  c.querySelectorAll("[data-vat-rate]").forEach((el) => {
+    const set = () => { const v = state.invoices.find((x) => x.id === el.dataset.vatRate); if (!v) return; v.vatRate = parseFloat(String(el.value).replace(",", ".")) || 0; save(); refresh(v.id); };
+    el.addEventListener("change", set);
+    el.addEventListener("blur", () => { const v = state.invoices.find((x) => x.id === el.dataset.vatRate); if (v && v.vatRate == null) set(); });
+  });
+}
 function renderInvoiceDetail(id) {
   const v = state.invoices.find((x) => x.id === id);
   if (!v) { view.detailId = null; return renderFinances(); }
@@ -5384,18 +5478,19 @@ function renderInvoiceDetail(id) {
       <label class="field"><span>Intitulé</span><input data-bind="invoices|${v.id}|title" value="${esc(v.title)}"/></label>
       <label class="field"><span>Sens</span><select data-bind="invoices|${v.id}|direction" data-rerender>${dirOpts}</select></label>
       <label class="field"><span>Statut</span><select data-bind="invoices|${v.id}|status" data-rerender>${stOpts}</select></label>
-      <label class="field"><span>Montant HT (€)</span><input type="number" data-bind="invoices|${v.id}|amount" value="${v.amount || 0}"/></label>
-      <label class="field"><span>TVA (%)</span><input type="number" data-bind="invoices|${v.id}|vatRate" value="${v.vatRate == null ? 20 : v.vatRate}"/></label>
-      <div class="inline" style="margin:6px 0"><span class="grow muted">Montant TTC</span><strong>${euros(invTTC(v))}</strong></div>
+      <label class="field"><span>Montant HT (€)</span><input type="number" data-bind="invoices|${v.id}|amount" data-inv-refresh="${v.id}" value="${v.amount || 0}"/></label>
+      <label class="field"><span>TVA (%)</span><input type="number" step="any" data-vat-rate="${v.id}" value="${v.vatRate == null ? 20 : Math.round(v.vatRate * 100) / 100}"/></label>
+      <div class="inline" style="margin:6px 0" data-inv-ttc="${v.id}">${invTtcHtml(v)}</div>
       ${v.fx && v.fx.devise && v.fx.montant != null ? `<div class="inline" style="margin:6px 0;gap:10px"><span class="grow muted">Montant d'origine</span><span style="text-align:right">${esc(rapMontant(v.fx.montant, v.fx.devise))}<span class="muted" style="font-size:13px"> · 1 € = ${esc(String(v.fx.taux).replace(".", ","))} ${esc(v.fx.devise)} (${v.fx.source === "BCE" ? "cours BCE" + (v.fx.dateTaux ? " du " + esc(fmtDate(v.fx.dateTaux)) : "") : "cours de la banque"})</span></span></div>` : ""}
       <label class="field"><span>Catégorie</span><select data-bind="invoices|${v.id}|categoryName">${catOpts}</select></label>
       <label class="field"><span>Société</span>${companySelect(`invoices|${v.id}|companyId`, v.companyId)}</label>
       <label class="field"><span>Tiers</span><select data-bind="invoices|${v.id}|contactId">${ctOpts}</select></label>
-      <label class="field"><span>Date</span><input type="date" data-bind="invoices|${v.id}|startDate" value="${esc((v.startDate || "").slice(0, 10) || todayISO())}"/></label>
+      <label class="field"><span>Date</span><input type="date" data-bind="invoices|${v.id}|startDate" data-inv-refresh="${v.id}" value="${esc((v.startDate || "").slice(0, 10) || todayISO())}"/></label>
       <label class="field"><span>Échéance</span><input type="date" data-bind="invoices|${v.id}|dueDate" value="${esc((v.dueDate || "").slice(0, 10))}"/></label>
       <label class="field"><span>Payée le</span><input type="date" data-bind="invoices|${v.id}|paymentDate" value="${esc((v.paymentDate || "").slice(0, 10))}"/></label>
       ${v.direction === "depense" ? `<label class="field"><span>IBAN du bénéficiaire <span class="muted">(sinon celui du tiers)</span></span><input data-bind="invoices|${v.id}|creditorIban" value="${esc(v.creditorIban || "")}" placeholder="FR76 …"/></label>` : ""}
     </div>
+    ${v.direction === "depense" ? `<div class="section-h">Amortissement</div><div class="card" data-amort-box="${v.id}">${amortBoxHtml(v)}</div>` : ""}
     <div class="section-h">Règlement</div>
     <div class="card">${invoicePaymentFields(v)}</div>
     <div class="section-h">Justificatif</div>
@@ -5419,7 +5514,9 @@ const NATURES = [{ code: "produit", label: "Produit (recette)" }, { code: "charg
 const CAT_REMBOURSEMENT = "Remboursement de créances", CAT_INTERNE = "Virements internes";
 // Options d'un sélecteur de catégorie, groupées par nature (produits, charges, hors résultat).
 function categoryOptions(sel) {
-  const byNat = (nat) => [...state.categories].filter((c) => (c.nature || "charge") === nat).sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
+  // Une catégorie créée en double (sur deux appareils) n'est proposée qu'une fois, sous la nature que retient le calcul.
+  const vus = new Set(), uniques = state.categories.filter((c) => !vus.has(c.name) && vus.add(c.name));
+  const byNat = (nat) => uniques.filter((c) => (c.nature || "charge") === nat).sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
   return NATURES.map((n) => { const arr = byNat(n.code); return arr.length ? `<optgroup label="${esc(n.label)}">${arr.map((c) => `<option value="${esc(c.name)}" ${c.name === sel ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</optgroup>` : ""; }).join("");
 }
 function ensureCatIds() { state.categories.forEach((c) => { if (!c.id) c.id = uid(); }); }
@@ -6271,6 +6368,7 @@ const TX_FILTER_KEY = "op01_tx_filter";
 let txFilter = (() => { try { return Object.assign({ compte: "", statut: "tous", sens: "", q: "", mois: "" }, JSON.parse(localStorage.getItem(TX_FILTER_KEY) || "{}")); } catch (e) { return { compte: "", statut: "tous", sens: "", q: "", mois: "" }; } })();
 let txOpen = null;         // opération ouverte dans le volet (id) ; "f:<fileId>" pour une facture sans transaction
 let txPreview = null;      // fichier Drive dont l'aperçu est affiché dans le volet
+let txEcartes = false;     // « Factures sans transaction » : afficher les documents écartés (« rien à comptabiliser »)
 function saveTxFilter() { try { localStorage.setItem(TX_FILTER_KEY, JSON.stringify(txFilter)); } catch (e) {} }
 function txStateOf(op) {
   const inv = invoiceOfOp(op.id);
@@ -6308,13 +6406,14 @@ function txCandidates(op) {
   return exact.concat(loose);
 }
 // Opérations qui pourraient payer une facture du Drive : montant égal ou proche, dans les 120 jours, pas déjà justifiées.
-function txOpsForFacture(f) {
-  if (f.montant == null) return [];
+function txOpsForFacture(f, montant) {
+  const mt = montant != null ? montant : f.montant;   // de préférence le montant de la lecture vérifiée, en euros
+  if (mt == null) return [];
   const fd = factureDate(f);
   const words = normName((f.fournisseur || "") + " " + (f.nom || "")).split(" ").filter((w) => w.length >= 4 && !/^(INVOICE|FACTURE|RECU|PDF|\d+)$/.test(w));
   return banqueOps().filter((op) => { const st = txStateOf(op); return st !== "justifiee" && st !== "ignoree"; }).map((op) => {
-    const dAmt = Math.abs(Math.abs(op.montant) - f.montant), days = fd && op.date ? (new Date(op.date) - new Date(fd)) / 86400000 : null;
-    let score = 0; if (dAmt < 0.005) score += 3; else if (dAmt <= Math.max(0.5, f.montant * 0.02)) score += 2;
+    const dAmt = Math.abs(Math.abs(op.montant) - mt), days = fd && op.date ? (new Date(op.date) - new Date(fd)) / 86400000 : null;
+    let score = 0; if (dAmt < 0.005) score += 3; else if (dAmt <= Math.max(0.5, mt * 0.02)) score += 2;
     if (words.some((w) => bankHaystack(op).indexOf(w) > -1)) score += 2;
     if (days != null && days >= -10 && days <= 120) score += 1;
     return score >= 3 ? { op, score } : null;
@@ -6352,17 +6451,61 @@ function txExercice() { const ys = txExercices(), y = +txFilter.exercice; return
 // Factures du Drive qu'aucune écriture n'utilise — pièce principale, pièce d'un paiement groupé ou
 // justificatif joint. `exercice` (une année) ne garde que les factures de cette année ; les autres ne
 // sont que masquées ici : rien n'est déplacé ni supprimé sur le Drive.
-function txFacturesSansTransaction(exercice) {
+// `ecartes` : à la place, les documents que l'utilisateur a retirés de la liste (« rien à comptabiliser »).
+function txFacturesSansTransaction(exercice, ecartes) {
   const used = new Set(), urls = new Set();
   state.invoices.forEach((v) => {
     [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl)].concat(v.bankFactureIds || []).forEach((id) => { if (id) used.add(id); });
     if (v.receiptUrl) urls.add(v.receiptUrl);
   });
   return banqueFactures().filter((f) => {
-    if (f.client || f.montant == null || !(f.montant > 0) || used.has(f.fileId) || urls.has(f.url)) return false;
+    if (f.client || f.montant == null || !(f.montant > 0)) return false;
+    // Un fichier qui réunit plusieurs achats reste listé tant que l'un d'eux n'a pas son écriture ; à l'inverse,
+    // l'autre exemplaire d'un achat déjà comptabilisé (facture et reçu de carte) n'a plus rien à faire ici.
+    const us = txUnites(f.fileId), faits = us.length > 0 && us.every((u) => u.statut === "relie" || u.statut === "ecarte"), utilise = used.has(f.fileId) || urls.has(f.url);
+    const ecarte = txEstEcarte(f, utilise);
+    if (ecartes ? !ecarte || utilise : ecarte || (utilise ? us.length < 2 || faits : faits)) return false;
     if (!exercice) return true;
     const ys = factureAnnees(f); return !ys.length || ys.indexOf(exercice) > -1;
   }).sort((a, b) => String(factureDate(b)).localeCompare(String(factureDate(a))));
+}
+// Unités d'achat (calcul du rapprochement) auxquelles appartient un fichier du Drive : une d'ordinaire, plusieurs
+// quand il réunit plusieurs tickets. Aucune si la pièce n'a pas été lue ou n'est pas un justificatif d'achat.
+function txUnites(fileId) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null; if (!R || !R.res) return [];
+  if (!R.parFichier) { R.parFichier = {}; R.res.unites.forEach((u) => (u.fichiers || []).forEach((id) => (R.parFichier[id] = R.parFichier[id] || []).push(u))); }
+  return R.parFichier[fileId] || [];
+}
+const txATraiter = (fileId) => txUnites(fileId).filter((u) => u.statut !== "relie" && u.statut !== "ecarte");
+// Document écarté : l'utilisateur a dit « rien à comptabiliser » ici, ou « dépense personnelle » dans le rapprochement.
+function txEstEcarte(f, utilise) {
+  const us = txUnites(f.fileId);
+  return !!(state.rapDecisions || {})["hc:" + f.fileId] || (!utilise && us.some((u) => u.statut === "ecarte") && us.every((u) => u.statut === "relie" || u.statut === "ecarte"));
+}
+// Montant d'une facture du Drive : celui de la lecture vérifiée de la pièce, dans sa devise (le script, lui,
+// retient parfois le hors taxes ou une ligne). `n` : nombre d'achats que réunit le fichier.
+function factureTotal(f) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null, P = (R && R.P) || {}, p = P[f.fileId];
+  if (!p || p.justificatif === false || p.ttc == null) return { montant: f.montant, devise: "EUR", n: 1 };
+  let c = Math.round(p.ttc * 100), n = 1;
+  for (let i = 2; P[f.fileId + "#" + i]; i++) { const s = P[f.fileId + "#" + i]; if (s.ttc != null) { c += Math.round(s.ttc * 100); n++; } }
+  return { montant: c / 100, devise: p.devise || "EUR", n };
+}
+// Nom affiché d'une facture du Drive : l'émetteur de la lecture vérifiée de la pièce quand elle existe (le
+// script, lui, prend parfois une ligne du reçu — « Séquence : … », un numéro de téléphone — pour un nom).
+function factureEmetteur(f) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null, p = R && R.P ? R.P[f.fileId] : null;
+  return (p && p.emetteur) || f.fournisseur || f.nom || "Facture";
+}
+// Ce que le rapprochement sait du paiement d'une facture, en trois mots (colonne « Rapprochement » de la liste).
+const TX_VERDICTS = { certain: ["Débit trouvé sur le relevé", "ok"], propose: ["Débit possible sur le relevé", "info"], attente: ["En attente du relevé", "muted"], sans_paiement: ["Aucun paiement repéré", "warn"],
+  introuvable: ["Carte de la société, débit introuvable", "warn"], tiers: ["Au nom d'un tiers", "muted"], deja: ["Débit déjà justifié", "muted"], illisible: ["À saisir à la main", "warn"], sans_objet: ["Montant nul", "muted"], anterieur: ["Antérieure aux relevés", "muted"] };
+const TX_DOCS = { fiscal_social: "Document fiscal ou social", releve: "Relevé", contrat: "Contrat", devis: "Devis", bulletin_paie: "Bulletin de paie", autre: "Autre document" };
+function txVerdict(f) {
+  const us = txATraiter(f.fileId), u = us[0];
+  if (!u) { const q = (banqueStore && banqueStore.qualifs) || {}, l = q[f.fileId] || (f.mail && f.mail.corps && q["mail:" + f.mail.mail]) || null; return l && l.justificatif === false ? [TX_DOCS[l.nature] || "Autre document", "muted"] : ["Pièce non lue", "muted"]; }
+  if (u.statut === "cca") return u.sur ? ["Payée personnellement", "info"] : ["À vérifier", "warn"];
+  return TX_VERDICTS[u.statut] || ["À traiter", "muted"];
 }
 function txImportOp(op) {
   if (invoiceOfOp(op.id)) return invoiceOfOp(op.id);
@@ -6392,13 +6535,19 @@ function financeTransactions() {
       <span class="grow"></span><button class="btn ghost small" data-banque-refresh ${banqueLoading ? "disabled" : ""}>${icon("refresh")} Actualiser</button></div>`;
   let body;
   if (txFilter.statut === "factures") {
-    const list = txFacturesSansTransaction(exercice), ailleurs = txFacturesSansTransaction().length - list.length, exs = txExercices();
+    const nEcartes = txFacturesSansTransaction(exercice, true).length;
+    if (!nEcartes) txEcartes = false;   // plus rien d'écarté : on revient pour de bon à la liste des factures
+    const vueEcartes = txEcartes;
+    const toutes = txFacturesSansTransaction(exercice, vueEcartes), ailleurs = txFacturesSansTransaction().length - nFact, exs = txExercices();
+    // La recherche et le mois de la barre d'outils s'appliquent aussi aux factures.
+    const q = normName(txFilter.q || "");
+    const list = toutes.filter((f) => (!txFilter.mois || String(factureDate(f)).slice(0, 7) === txFilter.mois) && (!q || normName(factureEmetteur(f) + " " + (f.fournisseur || "") + " " + (f.nom || "") + " " + (f.dossier || "") + " " + String(factureTotal(f).montant).replace(".", ",") + " " + txVerdict(f)[0]).indexOf(q) > -1));
     // Seules les factures de l'exercice sont listées. Les autres ne sont que masquées : elles restent sur le Drive.
-    const note = `<div class="rap-bar"><span class="grow muted">Factures datées de ${exercice} que rien ne relie encore à une transaction ou à une écriture.${ailleurs ? ` ${ailleurs} pièce${ailleurs > 1 ? "s" : ""} d'autres années ${ailleurs > 1 ? "ne sont pas listées : elles restent" : "n'est pas listée : elle reste"} à ${ailleurs > 1 ? "leur" : "sa"} place sur le Drive.` : ""}</span>${exs.length > 1 ? `<label class="md-ctl sort-ctl"><span>Exercice</span><select data-tx-exercice>${exs.map((y) => `<option value="${y}" ${y === exercice ? "selected" : ""}>${y}</option>`).join("")}</select></label>` : ""}</div>`;
+    const note = `<div class="rap-bar"><span class="grow muted">${vueEcartes ? `Documents de ${exercice} que tu as écartés : rien à comptabiliser. Ils restent à leur place sur le Drive.` : `Factures datées de ${exercice} que rien ne relie encore à une transaction ou à une écriture : ouvre-les pour les comptabiliser.${ailleurs ? ` ${ailleurs} pièce${ailleurs > 1 ? "s" : ""} d'autres années ${ailleurs > 1 ? "ne sont pas listées : elles restent" : "n'est pas listée : elle reste"} à ${ailleurs > 1 ? "leur" : "sa"} place sur le Drive.` : ""}`}</span>${nEcartes ? `<button class="btn ghost small" data-tx-ecartes>${vueEcartes ? "Revenir aux factures" : `${nEcartes} écarté${nEcartes > 1 ? "s" : ""}`}</button>` : ""}${exs.length > 1 ? `<label class="md-ctl sort-ctl"><span>Exercice</span><select data-tx-exercice>${exs.map((y) => `<option value="${y}" ${y === exercice ? "selected" : ""}>${y}</option>`).join("")}</select></label>` : ""}</div>`;
     // Sur téléphone, la colonne « Rapprochement » passe sous le nom de la facture (classe tx-factures) : le montant reste visible.
-    body = `${note}<div class="card tx-card"><table class="tx-table tx-factures"><thead><tr><th>Date</th><th>Facture</th><th style="text-align:right">Montant</th><th>Rapprochement</th></tr></thead><tbody>${list.map((f) => { const cands = txOpsForFacture(f), fd = factureDate(f); const open = txOpen === "f:" + f.fileId;
-      const badge = cands.length ? `<span class="tx-badge info">${cands.length} transaction${cands.length > 1 ? "s" : ""} possible${cands.length > 1 ? "s" : ""}</span>` : `<span class="tx-badge muted">Aucune transaction trouvée</span>`;
-      return `<tr class="tx-row ${open ? "open" : ""}" data-tx-open="f:${esc(f.fileId)}"><td class="tx-date">${esc(fd ? fmtDate(fd) : "—")}</td><td><div class="tx-label">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="tx-sub">${esc(f.nom || "")}${f.dossier ? " · " + esc(f.dossier) : ""}</div><div class="tx-fact-m">${badge}</div></td><td class="tx-amount">${euros(f.montant)}</td><td>${badge}</td></tr>`; }).join("") || `<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">Toutes les factures ${exercice} du Drive sont reliées à une transaction.</td></tr>`}</tbody></table></div>`;
+    body = `${note}<div class="card tx-card"><table class="tx-table tx-factures"><thead><tr><th>Date</th><th>Facture</th><th style="text-align:right">Montant</th><th>Rapprochement</th></tr></thead><tbody>${list.map((f) => { const fd = factureDate(f), t = factureTotal(f), [lbl, cls] = txVerdict(f); const open = txOpen === "f:" + f.fileId;
+      const badge = `<span class="tx-badge ${cls}">${esc(lbl)}</span>${t.n > 1 ? ` <span class="pm-tag">${t.n} achats</span>` : ""}`;
+      return `<tr class="tx-row ${open ? "open" : ""}" data-tx-open="f:${esc(f.fileId)}"><td class="tx-date">${esc(fd ? fmtDate(fd) : "—")}</td><td><div class="tx-label">${esc(factureEmetteur(f))}</div><div class="tx-sub">${esc(f.nom || "")}${f.dossier ? " · " + esc(f.dossier) : ""}</div><div class="tx-fact-m">${badge}</div></td><td class="tx-amount">${esc(rapMontant(t.montant, t.devise))}</td><td>${badge}</td></tr>`; }).join("") || `<tr><td colspan="4" class="muted" style="text-align:center;padding:18px">${toutes.length ? "Aucune facture pour cette recherche." : vueEcartes ? "Aucun document écarté." : `Toutes les factures ${exercice} du Drive sont reliées à une transaction ou comptabilisées.`}</td></tr>`}</tbody></table></div>`;
   } else {
     const catOpts = (sel) => '<option value="">— Catégorie —</option>' + categoryOptions(sel);
     let html = "", lastMonth = null;
@@ -6417,16 +6566,172 @@ function financeTransactions() {
   const totals = txFilter.statut === "factures" ? "" : `<div class="tx-totals"><span>${rows.length} transaction${rows.length > 1 ? "s" : ""}</span><span class="pos">+ ${euros(credits)}</span><span class="neg">${euros(debits)}</span><span><strong>${euros(credits + debits)}</strong> net</span></div>`;
   return `<div class="chip-row" style="margin-bottom:8px">${compteChips}</div><div class="chip-row" style="margin-bottom:10px">${stChips}</div>${toolbar}${totals}${body}${txOpen ? txDrawerHtml() : ""}`;
 }
+// ---- Comptabiliser une facture sans transaction ----
+// Le volet d'une facture permet de la caractériser (intitulé, date, montant, TVA récupérable, catégorie, société,
+// règlement) puis de créer son écriture : charge de l'exercice, ou immobilisation amortie sur plusieurs années.
+// Les valeurs proposées viennent de la lecture vérifiée de la pièce et du rapprochement ; rien n'est écrit avant
+// « Comptabiliser », et la TVA n'est récupérée que si l'utilisateur le demande. Le brouillon ne retient que ce
+// qu'il a modifié : { fileId, unite (achat choisi dans un fichier qui en réunit plusieurs), o: { champ: saisie } }.
+let txCompta = null;
+const numFr = (s) => { const n = parseFloat(String(s == null ? "" : s).replace(/\s/g, "").replace(",", ".")); return isFinite(n) ? n : null; };
+// Montant HT et taux d'une écriture à partir du TTC payé et de la TVA récupérable, en centimes : le TTC de
+// l'écriture reste exactement le montant payé, et sa TVA exactement celle qui a été saisie.
+function htEtTaux(ttc, tva) {
+  const T = Math.round((ttc || 0) * 100), V = Math.max(0, Math.min(Math.round((tva || 0) * 100), T - 1)), H = T - V;
+  return { amount: H / 100, vatRate: V > 0 && H > 0 ? Math.round((V / H) * 1e12) / 1e10 : 0 };
+}
+// Catégorie la plus fréquente parmi les écritures déjà justifiées par une pièce du même émetteur.
+function txCategorieDe(emetteur) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null, n = normName(emetteur || ""); if (!R || !R.P || !n) return "";
+  const c = {}; state.invoices.forEach((v) => { const p = v.categoryName && v.bankFactureId && R.P[v.bankFactureId]; if (p && normName(p.emetteur || "") === n) c[v.categoryName] = (c[v.categoryName] || 0) + 1; });
+  return Object.keys(c).sort((a, b) => c[b] - c[a])[0] || "";
+}
+// Tout ce que le formulaire affiche et ce que « Comptabiliser » écrira, pour la facture f.
+function txComptaCtx(f) {
+  if (!txCompta || txCompta.fileId !== f.fileId) txCompta = { fileId: f.fileId, unite: "", o: {} };
+  const o = txCompta.o, R = typeof rapCalcul === "function" ? rapCalcul() : null;
+  const us = txATraiter(f.fileId), u = us.find((x) => x.id === txCompta.unite) || us[0] || null;
+  const p = (u && R.P[u.principal]) || null, fp = (p && R.F[p.fileId]) || f;      // pièce lue, et fichier qui la porte
+  const avoir = !!(u && u.avoir), simple = !(u && ((u.groupe || []).length > 1 || (u.opsPlus || []).length));
+  const devise = (u && u.total && u.total.devise) || "EUR", origine = u && u.total ? u.total.montant : null;
+  // Montant en euros : celui de la pièce, ou sa conversion au cours de la BCE du jour de l'achat.
+  const eurLu = !u ? f.montant : u.eur != null ? u.eur : devise === "EUR" ? origine : u.conversion ? u.conversion.eur : null;
+  // Opérations des relevés qui peuvent régler la pièce : celle que le rapprochement tient pour certaine d'abord.
+  const ops = [], addOp = (op, sur) => { if (op && (avoir ? op.montant > 0 : op.montant < 0) && !ops.some((x) => x.op.id === op.id)) ops.push({ op, sur }); };
+  if (u && R) { if (u.statut === "certain") addOp(R.O[u.opId], true); (u.candidats || []).forEach((c) => addOp(R.O[c.opId], false)); if (u.voisine) addOp(R.O[u.voisine], false); }
+  txOpsForFacture(f, eurLu != null ? eurLu : undefined).forEach((c) => addOp(c.op, false));
+  ops.splice(6);
+  const L = avoir ? ["Crédit du relevé", "Crédit possible", "Remboursée sur un compte personnel — compte courant d'associé", "Remboursée à la société — pas encore sur un relevé", "Pas encore remboursée — à encaisser"]
+    : ["Débit du relevé", "Débit possible", "Payée personnellement — compte courant d'associé", "Payée par la société — pas encore sur un relevé", "Pas encore payée — à payer"];
+  const modes = ops.map((x) => ["op:" + x.op.id, `${x.sur ? L[0] : L[1]} · ${fmtDate(x.op.date)} · ${euros(Math.abs(x.op.montant))} · ${bankOpLabel(x.op).slice(0, 36)}`]).concat([["associe", L[2]], ["societe", L[3]], ["apayer", L[4]]]);
+  const defMode = u && u.statut === "certain" && ops[0] && ops[0].sur ? "op:" + ops[0].op.id : u && u.statut === "cca" && u.sur ? "associe" : "";
+  const mode = o.mode != null && modes.some((m) => m[0] === o.mode) ? o.mode : defMode;
+  const choix = mode.indexOf("op:") === 0 ? ops.find((x) => "op:" + x.op.id === mode) : null, op = choix ? choix.op : null, invOp = op ? invoiceOfOp(op.id) : null;
+  const existe = (n) => (n && state.categories.some((c) => c.name === n) ? n : "");
+  const titreDef = op ? (invOp ? invOp.title : bankOpLabel(op)) : ((avoir ? "Remboursement " : "") + ((p && p.emetteur) || factureEmetteur(f)) + (p && p.objet ? " — " + String(p.objet).slice(0, 70) : "")).trim();
+  const title = o.title != null ? o.title : titreDef;
+  const date = op ? op.date : o.date != null ? o.date : (u && u.date) || factureDate(f) || todayISO();
+  const ttc = op ? Math.abs(op.montant) : o.ttc != null ? numFr(o.ttc) : eurLu;
+  // TVA lue sur la pièce : proposée d'un geste, jamais récupérée d'office (transport de personnes, hôtel, TVA étrangère… ne se récupèrent pas).
+  const tvaLue = p && simple && !avoir && p.devise === "EUR" && p.tva > 0 && p.ttc > 0 && p.tva < p.ttc && ttc != null && Math.abs(ttc - p.ttc) < 0.005 ? Math.round(p.tva * 100) / 100 : null;
+  const tvaDef = invOp && Number(invOp.vatRate) ? Math.round((invTTC(invOp) - (invOp.amount || 0)) * 100) / 100 : 0;
+  const tva = avoir ? 0 : o.tva != null ? numFr(o.tva) || 0 : tvaDef;
+  const catHist = existe(txCategorieDe(p && p.emetteur));
+  const catDef = op ? existe(invOp ? invOp.categoryName : bankRuleFor(op).categoryName) || catHist : catHist;
+  const cat = o.cat != null ? o.cat : catDef;
+  const soc = op ? (invOp ? invOp.companyId : state.bankMap[op._compte]) || "" : o.soc != null ? o.soc : rapSociete() || (state.companies[0] ? state.companies[0].id : "");
+  const assos = associates(), asso = o.asso != null ? o.asso : (rapAssocie() || (assos.length === 1 ? assos[0] : {})).id || "";
+  const immo = avoir ? false : o.immo != null ? !!o.immo : !!(invOp && invOp.amort);
+  const years = o.years != null ? numFr(o.years) : invOp && invOp.amort ? Number(invOp.amort.years) : 3;
+  const start = o.start != null ? o.start : (invOp && invOp.amort && invOp.amort.start) || "";
+  const jour = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ""));
+  const erreur = !mode ? "Choisis le règlement." : !(ttc > 0) ? "Indique le montant TTC, en euros." : !jour(date) ? "Indique la date." : tva < 0 || tva >= ttc ? "La TVA récupérable doit rester inférieure au montant TTC."
+    : !op && !soc ? "Choisis la société." : mode === "associe" && !asso ? "Choisis l'associé qui a payé." : immo && !(years >= 1 && years <= 50) ? "Indique une durée d'amortissement, de 1 à 50 ans." : immo && start && !jour(start) ? "Indique la date de mise en service." : "";
+  const nature = (state.categories.find((c) => c.name === cat) || {}).nature || (avoir ? "produit" : "charge");
+  return { f, fp, u, us, p, R, avoir, simple, devise, origine, eurLu, ops, modes, mode, op, sur: !!(choix && choix.sur), invOp, title, date, ttc, tva, tvaLue, cat, catProposee: o.cat == null && !invOp && !!catDef, soc, assos, asso, immo, years, start, erreur, nature, h: htEtTaux(ttc, tva) };
+}
+// Bas du formulaire, recalculé à chaque frappe : plan d'amortissement, résumé de l'écriture, bouton.
+function txComptaDyn(x) {
+  const plan = x.immo && !x.erreur ? amortPlan({ direction: "depense", amount: x.h.amount, startDate: x.date, amort: { years: x.years, start: x.start } }) : [];
+  const an = String(x.date || "").slice(0, 4);
+  const resume = x.erreur ? x.erreur : plan.length ? `Hors compte de résultat : ${euros(x.h.amount)} amortis sur ${ansLabel(x.years)} — dotation ${plan[0].year} : ${euros(plan[0].dotation)}.`
+    : `${x.nature === "bilan" ? "Hors résultat" : (x.nature === "produit" ? "Produit " : "Charge ") + an} : ${euros(x.h.amount)}${x.tva ? " HT · TVA récupérable " + euros(x.tva) : ""}.`;
+  return `${plan.length ? amortPlanHtml(plan) + `<div class="muted compta-aide">${AMORT_AIDE}${x.h.amount < 500 ? " En dessous de 500 € HT, un bien peut rester en charge de l'exercice." : ""}</div>` : ""}
+    <div class="compta-action"><button class="btn" data-cf-ok ${x.erreur ? "disabled" : ""}>${icon("check")} Comptabiliser</button><span class="muted">${esc(resume)}</span></div>`;
+}
+function txComptaHtml(f) {
+  const x = txComptaCtx(f), o = txCompta.o, u = x.u;
+  const sel = (name, opts, val) => `<select data-cf="${name}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === val ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  const achats = x.us.length > 1 ? `<div class="chip-row" style="margin-bottom:10px">${x.us.map((a, i) => `<button class="chip ${a === u ? "active" : ""}" data-cf-unite="${esc(a.id)}">Achat ${i + 1}${a.total ? " · " + esc(rapMontant(a.total.montant, a.total.devise)) : ""}</button>`).join("")}</div>` : "";
+  const q = (banqueStore && banqueStore.qualifs) || {}, lu = q[f.fileId] || (f.mail && f.mail.corps && q["mail:" + f.mail.mail]) || null;
+  const note = u ? [u.raison ? "Rapprochement : " + u.raison + (/[.?!]$/.test(u.raison) ? "" : ".") : "", (u.fichiers || []).length > 1 ? `Cet achat réunit ${u.fichiers.length} pièces du Drive (facture, reçu de carte…) : toutes seront rattachées à l'écriture.` : "", x.us.length > 1 ? `Ce fichier réunit ${x.us.length} achats : chacun a son écriture.` : ""].filter(Boolean).join(" ")
+    : lu && lu.justificatif === false ? `Ce document n'a pas été lu comme un justificatif d'achat (${(TX_DOCS[lu.nature] || "autre document").toLowerCase()}) : vérifie le montant et la date avant de le comptabiliser.`
+    : "Pièce pas encore lue : le montant et la date viennent du nom et du texte du fichier, vérifie-les.";
+  const cv = u && u.conversion && x.devise !== "EUR" ? u.conversion : null;
+  const origine = x.devise !== "EUR" && x.origine != null ? `<div class="muted compta-aide">Montant d'origine : ${esc(rapMontant(x.origine, x.devise))}${x.op ? "" : cv && o.ttc == null ? `, converti au cours de la BCE${cv.dateTaux ? " du " + esc(fmtDate(cv.dateTaux)) : ""} (1 € = ${esc(String(cv.taux).replace(".", ","))} ${esc(x.devise)})` : ""}.${x.op ? "" : " Si tu connais le montant réellement débité en euros, saisis-le."}</div>` : "";
+  return `<div class="section-h" style="margin-top:6px">Comptabiliser</div>${achats}<div class="compta-note">${esc(note)}</div>
+    <label class="field"><span>Intitulé</span><input data-cf="title" value="${esc(x.title)}"/></label>
+    <div class="compta-2"><label class="field"><span>Date</span><input type="date" data-cf="date" value="${esc(x.date || "")}" ${x.op ? "disabled" : ""}/></label>
+      <label class="field"><span>Montant TTC (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="ttc" value="${x.ttc != null ? x.ttc : ""}" ${x.op ? "disabled" : ""}/></label></div>${origine}
+    ${x.avoir ? "" : `<div class="compta-2"><label class="field"><span>TVA récupérable (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="tva" value="${x.tva || ""}" placeholder="0"/></label>
+      <div class="field"><span>Montant HT</span><div class="compta-val" data-cf-ht>${euros(x.h.amount)}</div></div></div>
+    ${x.tvaLue != null && Math.abs(x.tvaLue - x.tva) > 0.004 ? `<button class="chip compta-chip" data-cf-tva="${x.tvaLue}">TVA lue sur la facture : ${euros(x.tvaLue)} · Récupérer</button>` : ""}`}
+    <label class="field"><span>Catégorie</span><select data-cf="cat"><option value="">À catégoriser</option>${categoryOptions(x.cat)}</select></label>
+    ${x.catProposee ? `<div class="muted compta-aide">Catégorie de tes précédentes écritures ${x.op ? "pour ce libellé ou ce fournisseur" : "de ce fournisseur"}.</div>` : ""}
+    ${!x.op && state.companies.length > 1 ? `<label class="field"><span>Société</span>${sel("soc", (x.soc ? [] : [["", "— Choisir —"]]).concat(state.companies.map((c) => [c.id, c.name || "Sans nom"])), x.soc)}</label>` : ""}
+    <label class="field"><span>Règlement</span>${sel("mode", [["", "— Choisir —"]].concat(x.modes), x.mode)}</label>
+    ${x.mode === "associe" && x.assos.length !== 1 ? `<label class="field"><span>Associé</span>${sel("asso", [["", "— Choisir —"]].concat(x.assos.map((c) => [c.id, contactName(c)])), x.asso)}</label>` : ""}
+    ${x.avoir ? "" : `<div class="field"><span>Traitement comptable</span><div class="chip-row"><button class="chip ${x.immo ? "" : "active"}" data-cf-immo="0">Charge de l'exercice</button><button class="chip ${x.immo ? "active" : ""}" data-cf-immo="1">Immobilisation à amortir</button></div></div>
+    ${x.immo ? `<div class="compta-2"><label class="field"><span>Durée (années)</span><input type="number" min="1" max="50" step="1" inputmode="numeric" data-cf="years" value="${x.years != null ? x.years : ""}"/></label>
+      <label class="field"><span>Mise en service</span><input type="date" data-cf="start" value="${esc(x.start || x.date || "")}"/></label></div>` : ""}`}
+    <div data-cf-dyn>${txComptaDyn(x)}</div>`;
+}
+// Crée l'écriture de la facture (ou complète celle de l'opération du relevé choisie). Renvoie l'écriture, ou null si rien n'a été écrit.
+function txComptabiliser(f) {
+  const x = txComptaCtx(f), R = x.R;
+  if (x.erreur) { toast(x.erreur); return null; }
+  let inv;
+  if (x.op) {
+    const deja = invoiceOfOp(x.op.id);
+    if (x.u) { if (!rapAppliquer(R, x.u, x.sur ? null : x.op.id)) { toast("Cette transaction porte déjà une autre pièce : rien n'a été modifié."); return null; } }
+    else {
+      if (deja && deja.receiptUrl && deja.bankFactureId !== f.fileId) { toast("Cette transaction porte déjà une autre pièce : rien n'a été modifié."); return null; }
+      const i0 = txImportOp(x.op); if (!i0) return null;
+      i0.receiptUrl = f.url; i0.bankFactureId = f.fileId; i0.noReceipt = false;
+    }
+    inv = invoiceOfOp(x.op.id); if (!inv) return null;
+    if (x.title.trim()) inv.title = x.title.trim();
+    if ((inv.categoryName || "") !== x.cat) { inv.categoryName = x.cat; if (x.cat) learnBankRule(x.op, x.cat); }
+    // Le TTC de l'écriture reste le montant débité ; la TVA récupérable en sort. Un achat débité en plusieurs fois, ou payé avec d'autres, garde ses montants.
+    if (x.simple) { const h = htEtTaux(Math.abs(x.op.montant), x.tva); inv.amount = h.amount; inv.vatRate = h.vatRate; }
+  } else {
+    const paye = x.mode !== "apayer";
+    inv = { id: uid(), title: x.title.trim() || "Dépense", reference: (x.p && x.p.numero) || "", direction: x.avoir ? "recette" : "depense", status: paye ? "payee" : x.avoir ? "emise" : "aPayer",
+      amount: x.h.amount, vatRate: x.h.vatRate, startDate: x.date, hasDueDate: false, dueDate: "", paymentDate: paye ? x.date : "", companyId: x.soc, contactId: null, categoryName: x.cat,
+      payMode: x.mode === "associe" ? "associe" : "compte", accountId: null, associateId: x.mode === "associe" ? x.asso : null, receiptUrl: x.fp.url, noReceipt: false, bankFactureId: x.fp.fileId };
+    if (x.u) {
+      const autres = (x.u.fichiers || []).filter((id) => id !== x.fp.fileId); if (autres.length) inv.bankFactureIds = autres;
+      const pieces = rapPiecesDe(R, [x.u]); if (pieces) inv.bankPieceIds = pieces;
+      // Achat en devise : le cours de la BCE si le montant proposé est gardé, sinon celui que donne le montant saisi.
+      if (x.devise !== "EUR" && x.origine) inv.fx = txCompta.o.ttc == null && x.u.conversion ? { devise: x.devise, montant: x.origine, taux: x.u.conversion.taux, dateTaux: x.u.conversion.dateTaux || x.u.conversion.date || "", source: "BCE" }
+        : { devise: x.devise, montant: x.origine, taux: Math.round((x.origine / x.ttc) * 1e6) / 1e6, source: "banque" };
+    }
+    state.invoices.push(inv);
+  }
+  if (x.immo && inv.direction === "depense") inv.amort = { years: x.years, start: x.start && x.start !== inv.startDate ? x.start : "" }; else delete inv.amort;
+  save();
+  return inv;
+}
+function wireCompta(box) {
+  const f = banqueFactures().find((z) => z.fileId === box.dataset.compta); if (!f) return;
+  const tout = () => { box.innerHTML = txComptaHtml(f); wireCompta(box); };
+  const ok = () => { const b = box.querySelector("[data-cf-ok]"); if (b) b.onclick = () => {
+    const x = txComptaCtx(f), inv = txComptabiliser(f); if (!inv) return;
+    txCompta = null; if (!txFacturesSansTransaction().some((z) => z.fileId === f.fileId)) txOpen = null;   // un fichier de plusieurs achats reste ouvert sur le suivant
+    render(); toast(x.op ? "Facture reliée à la transaction et comptabilisée ✓" : inv.amort ? `Immobilisation enregistrée, amortie sur ${ansLabel(inv.amort.years)} ✓` : "Écriture créée ✓");
+  }; };
+  const dyn = () => { const x = txComptaCtx(f), d = box.querySelector("[data-cf-dyn]"), h = box.querySelector("[data-cf-ht]"), st = box.querySelector('[data-cf="start"]');
+    if (h) h.textContent = euros(x.h.amount); if (st && txCompta.o.start == null && !x.start) st.value = x.date || ""; if (d) { d.innerHTML = txComptaDyn(x); ok(); } };
+  box.querySelectorAll("[data-cf]").forEach((el) => {
+    const k = el.dataset.cf, h = () => { txComptaCtx(f); txCompta.o[k] = el.value; if (k === "mode") tout(); else dyn(); };
+    el.addEventListener(el.tagName === "SELECT" ? "change" : "input", h);
+  });
+  box.querySelectorAll("[data-cf-immo]").forEach((b) => b.onclick = () => { txComptaCtx(f); txCompta.o.immo = b.dataset.cfImmo === "1"; tout(); });
+  box.querySelectorAll("[data-cf-tva]").forEach((b) => b.onclick = () => { txComptaCtx(f); txCompta.o.tva = b.dataset.cfTva; tout(); });
+  box.querySelectorAll("[data-cf-unite]").forEach((b) => b.onclick = () => { txCompta = { fileId: f.fileId, unite: b.dataset.cfUnite, o: {} }; tout(); });
+  ok();
+}
 function txDrawerHtml() {
   if (String(txOpen).indexOf("f:") === 0) {
     const f = banqueFactures().find((x) => x.fileId === txOpen.slice(2)); if (!f) return "";
-    const cands = txOpsForFacture(f);
-    return `<div class="tx-overlay" data-tx-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(f.fournisseur || f.nom || "Facture")}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")} · ${factureDate(f) ? esc(fmtDate(factureDate(f))) : "date inconnue"} · <strong>${euros(f.montant)}</strong></div></div><button class="btn ghost small" data-tx-close>${icon("x")}</button></div>
+    const t = factureTotal(f), ecarte = txEstEcarte(f);
+    return `<div class="tx-overlay" data-tx-close></div><aside class="tx-drawer"><div class="tx-drawer-head"><div class="grow"><div class="tx-drawer-title">${esc(factureEmetteur(f))}</div><div class="muted" style="font-size:13px">${esc(f.nom || "")} · ${factureDate(f) ? esc(fmtDate(factureDate(f))) : "date inconnue"} · <strong>${esc(rapMontant(t.montant, t.devise))}</strong></div></div><button class="btn ghost small" data-tx-close>${icon("x")}</button></div>
       <div class="tx-drawer-body">
-        ${apercuHtml(f.fileId, { hauteur: "42vh", lien: false })}
+        ${apercuHtml(f.fileId, { hauteur: "38vh", lien: false })}
         <div class="inline" style="gap:8px;margin:8px 0"><a class="btn ghost small" href="${esc(f.url)}" target="_blank" rel="noopener">${icon("external")} Ouvrir dans Drive</a></div>
-        <div class="section-h">Transactions qui pourraient correspondre</div>
-        ${cands.length ? cands.map((c) => `<div class="tx-cand"><div class="grow"><div class="tx-label">${esc(bankOpLabel(c.op))}</div><div class="tx-sub">${esc(fmtDate(c.op.date))} · ${esc((c.op._titulaire || c.op._compte || "").slice(0, 24))} · <span class="${c.op.montant >= 0 ? "pos" : "neg"}">${euros(c.op.montant)}</span>${Math.abs(Math.abs(c.op.montant) - f.montant) < 0.005 ? " · montant identique" : ""}</div></div><button class="btn small" data-tx-link-op="${esc(c.op.id)}|${esc(f.fileId)}">Relier</button></div>`).join("") : `<div class="muted" style="font-size:13px">Aucune opération au montant proche dans les relevés lus. Le paiement n'est peut-être pas encore sur un relevé, ou il a été réglé autrement.</div>`}
+        ${ecarte ? `<div class="compta-note">Tu as écarté ce document : rien à comptabiliser.</div><div class="inline" style="margin-top:10px"><button class="btn secondary small" data-tx-hc-undo="${esc(f.fileId)}">Le remettre dans la liste</button></div>`
+          : `<div class="compta" data-compta="${esc(f.fileId)}">${txComptaHtml(f)}</div>
+        <div class="compta-pied"><button class="btn ghost small" data-tx-hc="${esc(f.fileId)}">Rien à comptabiliser</button><span class="muted">Pas une dépense de la société, ou pas une facture : le document quitte cette liste et reste sur le Drive.</span></div>`}
       </div></aside>`;
   }
   const op = banqueOps().find((o) => o.id === txOpen); if (!op) return "";
@@ -6466,7 +6771,7 @@ function txDrawerHtml() {
 function wireTransactions(c) {
   const rerender = () => { saveTxFilter(); render(); };
   c.querySelectorAll("[data-tx-compte]").forEach((b) => b.onclick = () => { txFilter.compte = b.dataset.txCompte; rerender(); });
-  c.querySelectorAll("[data-tx-statut]").forEach((b) => b.onclick = () => { txFilter.statut = b.dataset.txStatut; txOpen = null; rerender(); });
+  c.querySelectorAll("[data-tx-statut]").forEach((b) => b.onclick = () => { txFilter.statut = b.dataset.txStatut; txOpen = null; txEcartes = false; rerender(); });
   const q = c.querySelector("[data-tx-q]"); if (q) { let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { txFilter.q = q.value; saveTxFilter(); render(); const q2 = document.querySelector("[data-tx-q]"); if (q2) { q2.focus(); q2.setSelectionRange(q2.value.length, q2.value.length); } }, 300); }; }
   const mo = c.querySelector("[data-tx-mois]"); if (mo) mo.onchange = () => { txFilter.mois = mo.value; rerender(); };
   const ex = c.querySelector("[data-tx-exercice]"); if (ex) ex.onchange = () => { txFilter.exercice = +ex.value; txOpen = null; rerender(); };
@@ -6479,7 +6784,22 @@ function wireTransactions(c) {
   c.querySelectorAll("[data-tx-unskip]").forEach((b) => b.onclick = () => { delete state.bankSkip[b.dataset.txUnskip]; save(); render(); });
   c.querySelectorAll("[data-tx-cat]").forEach((s) => s.onchange = () => { const inv = state.invoices.find((v) => v.id === s.dataset.txCat); if (!inv) return; inv.categoryName = s.value; const op = banqueOps().find((o) => o.id === inv.bankOpId); const rule = op && s.value ? learnBankRule(op, s.value) : null; save(); render(); if (rule) toast(`Règle : « ${rule.motif} » → ${rule.categoryName}`); });
   c.querySelectorAll("[data-tx-link]").forEach((b) => b.onclick = () => { const [opId, fileId] = b.dataset.txLink.split("|"); const op = banqueOps().find((o) => o.id === opId), f = banqueFactures().find((x) => x.fileId === fileId); if (op && f && txLink(op, f)) { txPreview = null; render(); } });
-  c.querySelectorAll("[data-tx-link-op]").forEach((b) => b.onclick = () => { const [opId, fileId] = b.dataset.txLinkOp.split("|"); const op = banqueOps().find((o) => o.id === opId), f = banqueFactures().find((x) => x.fileId === fileId); if (op && f && txLink(op, f)) { txOpen = null; render(); } });
+  // factures sans transaction : comptabiliser, écarter (« rien à comptabiliser »), revoir les documents écartés
+  const cf = c.querySelector("[data-compta]"); if (cf) wireCompta(cf);
+  const ec = c.querySelector("[data-tx-ecartes]"); if (ec) ec.onclick = () => { txEcartes = !txEcartes; txOpen = null; render(); };
+  c.querySelectorAll("[data-tx-hc]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.txHc, dec = rapDec(), R = rapCalcul();
+    dec["hc:" + id] = 1;
+    // Une dépense que le rapprochement destinait au compte courant d'associé n'y sera plus proposée (« dépense personnelle »).
+    txATraiter(id).forEach((u) => { const p = R && R.P[u.principal]; if (p && u.statut !== "certain") dec["cca:" + p.id] = "non"; });
+    save(); txOpen = null; txCompta = null; render(); toast("Document écarté de la liste : il reste à sa place sur le Drive");
+  });
+  c.querySelectorAll("[data-tx-hc-undo]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.txHcUndo, dec = rapDec();
+    txUnites(id).forEach((u) => { if (u.statut === "ecarte") [u.principal].concat(u.pieces || []).forEach((pid) => delete dec["cca:" + pid]); });
+    delete dec["hc:" + id];
+    save(); txOpen = null; render(); toast("Document remis dans la liste");
+  });
   c.querySelectorAll("[data-tx-unmatch]").forEach((b) => b.onclick = () => { const inv = state.invoices.find((v) => v.id === b.dataset.txUnmatch); if (inv && confirm("Détacher ce justificatif de la transaction ?")) { inv.receiptUrl = ""; delete inv.bankFactureId; save(); render(); } });
   c.querySelectorAll("[data-tx-noreceipt]").forEach((b) => b.onclick = () => { const inv = state.invoices.find((v) => v.id === b.dataset.txNoreceipt); if (inv) { inv.noReceipt = true; save(); render(); } });
   c.querySelectorAll("[data-tx-needreceipt]").forEach((b) => b.onclick = () => { const inv = state.invoices.find((v) => v.id === b.dataset.txNeedreceipt); if (inv) { inv.noReceipt = false; save(); render(); } });
@@ -6772,7 +7092,7 @@ function renderDashboard() {
   const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee"));
   const caAEmettre = sumAmount(recettes().filter((v) => v.status === "aEmettre"));
   const produits = state.invoices.filter((v) => invNature(v) === "produit").reduce((t, v) => t + (v.amount || 0), 0);
-  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0);
+  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0) + dotations(0, 0);   // achats immobilisés : par leurs dotations
   const overdue = recettes().filter((v) => v.status !== "payee" && invCashDate(v) < now);
   const toPay = depenses().filter((v) => v.status !== "payee");
   const missionsEnCours = state.missions.filter((m) => m.statusCode === "enCours").length;
@@ -8166,7 +8486,7 @@ function wire() {
   c.querySelectorAll("[data-open-mission]").forEach((r) => r.onclick = () => openDetail("missions", r.dataset.openMission));
   c.querySelectorAll("[data-open-contact]").forEach((r) => r.onclick = () => openDetail("contacts", r.dataset.openContact));
   c.querySelectorAll("[data-open-company]").forEach((r) => r.onclick = () => openDetail("groupe", r.dataset.openCompany));
-  c.querySelectorAll("[data-open-invoice]").forEach((r) => r.onclick = () => openDetail("finances", r.dataset.openInvoice));
+  c.querySelectorAll("[data-open-invoice]").forEach((r) => r.onclick = (e) => { if (r.tagName === "A") e.preventDefault(); openDetail("finances", r.dataset.openInvoice); });
   const back = c.querySelector("[data-back]"); if (back) back.onclick = () => { view.detailId = null; render(); };
   const backInv = c.querySelector("[data-back-invoice]"); if (backInv) backInv.onclick = () => { view.detailId = null; render(); };
 
@@ -8193,6 +8513,7 @@ function wire() {
   wireBanque(c);
   wireTransactions(c);
   wireRapprochement(c);
+  wireInvoiceDetail(c);
   // pilotage
   const py = c.querySelector("[data-period-year]"); if (py) py.onchange = () => { cdrPeriod.year = Number(py.value) || 0; if (!cdrPeriod.year) cdrPeriod.month = 0; render(); };
   const pm = c.querySelector("[data-period-month]"); if (pm) pm.onchange = () => { cdrPeriod.month = Number(pm.value) || 0; render(); };
@@ -9268,7 +9589,8 @@ function printReport(fileTitle, subtitle, bodyHtml) {
 const repNum = (v) => euros(v);
 function cdrLines(nature) {
   const map = {};
-  state.invoices.filter((v) => invNature(v) === nature).forEach((v) => { const k = v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
+  state.invoices.filter((v) => invNature(v) === nature).forEach((v) => { const k = invImmo(v) ? IMMOS : v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
+  if (nature === "charge") { const d = dotations(0, 0); if (d) map[DOTATIONS] = (map[DOTATIONS] || 0) + d; }
   return Object.entries(map).filter(([, val]) => val !== 0).sort((a, b) => b[1] - a[1]);
 }
 function reportCDR() {
@@ -9281,6 +9603,9 @@ function reportCDR() {
   return tbl("Produits", produits, totP) + tbl("Charges", charges, totC) +
     `<table class="rep-table"><tbody><tr class="rep-total"><td>Résultat à date (produits − charges)</td><td class="num">${repNum(totP - totC)}</td></tr></tbody></table>` +
     (bilan.length ? `<div class="rep-section">Hors résultat (mouvements de bilan, non comptés)</div><table class="rep-table"><tbody>${bilan.map((l) => `<tr><td>${esc(l[0])}</td><td class="num">${repNum(l[1])}</td></tr>`).join("")}</tbody></table>` : "") +
+    ((immos) => immos.length ? `<div class="rep-section">Immobilisations et amortissements (linéaire, prorata du temps)</div><table class="rep-table"><thead><tr><th>Bien</th><th>Mise en service</th><th class="num">Base HT</th><th class="num">Durée</th><th class="num">Dotation</th><th class="num">Amorti</th><th class="num">Valeur nette</th></tr></thead><tbody>
+      ${immos.map((x) => `<tr><td>${esc(x.v.title || "Immobilisation")}</td><td>${esc(fmtDate(x.start))}</td><td class="num">${repNum(x.base)}</td><td class="num">${esc(String(Number(x.v.amort.years)).replace(".", ","))} an${Number(x.v.amort.years) > 1 ? "s" : ""}</td><td class="num">${repNum(x.dotation)}</td><td class="num">${repNum(x.cumul)}</td><td class="num">${repNum(x.net)}</td></tr>`).join("")}
+      <tr class="rep-total"><td colspan="2">Total</td><td class="num">${repNum(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${repNum(immos.reduce((t, x) => t + Math.round(x.dotation * 100), 0) / 100)}</td><td class="num">${repNum(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${repNum(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>` : "")(immobilisations(cdrPeriod.year, cdrPeriod.month)) +
     `<div class="rep-date">Montants HT · ${esc(periodLabel(cdrPeriod))}.</div>`;
 }
 function reportTresorerie() {
@@ -9370,7 +9695,7 @@ function reportDashboard() {
   const caFacture = sumAmount(recettes().filter((v) => v.status === "emise" || v.status === "payee"));
   const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee"));
   const produits = state.invoices.filter((v) => invNature(v) === "produit").reduce((t, v) => t + (v.amount || 0), 0);
-  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0);
+  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0) + dotations(0, 0);   // achats immobilisés : par leurs dotations
   const line = (k, v) => `<tr><td>${k}</td><td class="num">${v}</td></tr>`;
   return `<div class="rep-section">Activité (HT)</div><table class="rep-table"><tbody>
       ${line("CA facturé (émises + payées)", repNum(caFacture))}${line("CA encaissé (payées)", repNum(caEncaisse))}
@@ -9389,10 +9714,11 @@ const csvNum = (v) => (+v || 0).toFixed(2).replace(".", ",");
 function downloadFile(name, content, type) { const blob = new Blob([content], { type }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); URL.revokeObjectURL(a.href); }
 function contactNameById(id) { const c = state.contacts.find((x) => x.id === id); return c ? contactName(c) : ""; }
 function exportFacturesCSV() {
-  const H = ["Date", "Intitulé", "Société", "Catégorie", "Nature", "Sens", "Statut", "Montant HT", "TVA %", "Montant TTC", "Échéance", "Payée le", "Tiers", "Justificatif"];
+  const H = ["Date", "Intitulé", "Société", "Catégorie", "Nature", "Sens", "Statut", "Montant HT", "TVA %", "Montant TTC", "Échéance", "Payée le", "Tiers", "Justificatif", "Amortie sur (ans)", "Mise en service"];
   const rows = [...state.invoices].sort((a, b) => (b.startDate || "").localeCompare(a.startDate || "")).map((v) => [
-    v.startDate || "", v.title || "", companyName(v.companyId), v.categoryName || "", invNature(v), v.direction === "recette" ? "Recette" : "Dépense", invStatusLabel(v.status),
-    csvNum(v.amount), v.vatRate == null ? "" : v.vatRate, csvNum(invTTC(v)), v.dueDate || "", v.paymentDate || "", contactNameById(v.contactId), v.receiptUrl || (v.noReceipt ? "(non requis)" : "MANQUANT")]);
+    v.startDate || "", v.title || "", companyName(v.companyId), v.categoryName || "", invImmo(v) ? "immobilisation" : invNature(v), v.direction === "recette" ? "Recette" : "Dépense", invStatusLabel(v.status),
+    csvNum(v.amount), v.vatRate == null ? "" : v.vatRate, csvNum(invTTC(v)), v.dueDate || "", v.paymentDate || "", contactNameById(v.contactId), v.receiptUrl || (v.noReceipt ? "(non requis)" : "MANQUANT"),
+    invImmo(v) ? String(Number(v.amort.years)).replace(".", ",") : "", invImmo(v) ? amortStart(v) : ""]);
   const csv = "﻿" + [H, ...rows].map((r) => r.map(csvCell).join(";")).join("\r\n");
   downloadFile("operations01-factures.csv", csv, "text/csv;charset=utf-8");
 }

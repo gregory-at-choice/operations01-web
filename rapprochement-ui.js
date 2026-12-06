@@ -16,6 +16,7 @@
  *   va:<opération> = "non"     ce virement à l'associé n'est pas un remboursement de compte courant
  *   lk:<opération>  la pièce déjà jointe à cette opération est la bonne (malgré un montant différent)
  *   ed:<écriture>|<opération>  cette écriture saisie à la main n'est pas le double de cette opération
+ *   hc:<fichier>    document sans rien à comptabiliser : retiré de « Factures sans transaction » (Transactions)
  * Ce fichier est chargé avant app.js : il n'utilise les fonctions de l'app qu'au moment de l'affichage.
  */
 "use strict";
@@ -61,7 +62,7 @@ function rapCalcul() {
   const dec = rapDec();
   const cle = [banqueStore.updatedAt || 0, banqueStore.qualifsMarque || "", banqueFactures().length, banqueOps().length,
     state.invoices.map((v) => (v.bankOpId ? v.bankOpId : [v.id, v.amount, v.vatRate, v.status, v.paymentDate || v.startDate, v.payMode, v.direction].join(":")) + ">" + (v.bankFactureId || "") + (v.bankFactureIds || []).join("+") + (v.bankPieceIds ? "~" + v.bankPieceIds.join("+") : "") + ">" + String(v.receiptUrl || "").slice(-48)).join(","),
-    JSON.stringify(dec)].join("#");
+    JSON.stringify(dec, (k, v) => (k.indexOf("hc:") === 0 ? undefined : v))].join("#");   // « hc: » ne change rien au calcul
   if (rapCache && rapCache.cle === cle) return rapCache;
   const d = { pasDoublon: {}, doublon: {}, pasLien: {}, cca: {}, lienOk: {}, pasDouble: {} };
   Object.keys(dec).forEach((k) => {
