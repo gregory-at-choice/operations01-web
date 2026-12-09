@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v178";
+const APP_VERSION = "v179";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -455,11 +455,29 @@ function associates() {
   const asso = state.contacts.filter((c) => c.category === "associe");
   return asso.length ? asso : state.contacts;
 }
+// Virement entre la société et un associé dont le relevé dit lui-même qu'il touche le compte courant
+// (« MOTIF: Remboursement CCA », « Apport compte courant »…) : il entre dans le solde sans confirmation. Il est
+// calculé, jamais enregistré, pour qu'aucun appareil ne puisse le compter deux fois. Un mouvement saisi qui porte
+// la même opération le remplace ; « Ce n'est pas le compte courant » (décision va:non) l'en retire.
+const MOTIF_CCA = /\bC\.?C\.?A\b|\bCOMPTES? COURANTS?\b/i;
+function ccaVirementsReleve() {
+  if (typeof banqueOps !== "function" || typeof rapMotif !== "function") return [];
+  const dec = state.rapDecisions || {}, deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean)), out = [];
+  banqueOps().forEach((op) => {
+    if (!/VIR/i.test(op.nature || "") || deja.has(op.id) || dec["va:" + op.id] === "non") return;
+    const motif = rapMotif(op); if (!MOTIF_CCA.test(motif)) return;
+    const a = bankAssociateOf(op); if (!a) return;
+    out.push({ id: "op:" + op.id, date: op.date, associateId: a.id, companyId: bankCompanyFor(op._compte, op._titulaire), kind: op.montant < 0 ? "remboursement" : "apport",
+      amount: Math.abs(op.montant), notes: (op.montant < 0 ? "Virement à l'associé" : "Virement de l'associé") + " — " + motif, bankOpId: op.id, releve: true });
+  });
+  return out;
+}
+const ccaMouvements = () => state.ccaMovements.concat(ccaVirementsReleve());
 function ccaBalance(associateId, companyId) {
   let s = 0;
   state.invoices.filter((v) => paidByAssociate(v) && v.associateId === associateId && (!companyId || v.companyId === companyId))
     .forEach((v) => { s += (v.direction === "depense" ? 1 : -1) * invTTC(v); });
-  state.ccaMovements.filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
+  ccaMouvements().filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
     .forEach((m) => { s += (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0); });
   return s;
 }
@@ -467,8 +485,8 @@ function ccaLines(associateId, companyId) {
   const lines = [];
   state.invoices.filter((v) => paidByAssociate(v) && v.associateId === associateId && (!companyId || v.companyId === companyId))
     .forEach((v) => lines.push({ date: v.startDate || "", label: v.title || "Facture", detail: companyName(v.companyId), amount: (v.direction === "depense" ? 1 : -1) * invTTC(v), kind: v.direction === "depense" ? "Avance (facture)" : "Encaissement", invoiceId: v.id }));
-  state.ccaMovements.filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
-    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Mouvement"), detail: companyName(m.companyId), amount: (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Autre", movementId: m.id }));
+  ccaMouvements().filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
+    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Mouvement"), detail: companyName(m.companyId), amount: (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Autre", movementId: m.releve ? null : m.id, opId: m.releve ? m.bankOpId : null }));
   return lines.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
 }
 const recettes = () => state.invoices.filter((v) => v.direction === "recette");
@@ -3003,7 +3021,7 @@ function seedBilan() {
   if (done) return;
   let changed = false;
   const vi = state.categories.find((c) => c.name === CAT_INTERNE); if (vi && vi.nature !== "bilan") { vi.nature = "bilan"; changed = true; }
-  if (!state.categories.some((c) => c.name === CAT_REMBOURSEMENT)) { state.categories.push({ id: uid(), name: CAT_REMBOURSEMENT, nature: "bilan", sortIndex: state.categories.length }); changed = true; }
+  if (!state.categories.some((c) => c.name === CAT_REMBOURSEMENT)) { state.categories.push({ id: catIdDe(CAT_REMBOURSEMENT), name: CAT_REMBOURSEMENT, nature: "bilan", sortIndex: state.categories.length }); changed = true; }
   try { localStorage.setItem("op01_bilanSeeded", "1"); } catch (e) {}
   if (changed) storeState();
 }
@@ -5526,7 +5544,7 @@ function renderInvoiceDetail(id) {
       </div>
       ${!v.receiptUrl && !v.noReceipt ? '<div class="muted" style="font-size:13px;margin-top:8px">⚠️ Justificatif manquant : cette écriture apparaît dans les rappels tant que le lien n\'est pas renseigné.</div>' : ""}
     </div>
-    <div style="margin-top:18px"><button class="btn danger small" data-del-invoice="${v.id}">Supprimer la facture</button></div>`;
+    <div class="inline" style="margin-top:18px;gap:8px;flex-wrap:wrap">${v.direction === "recette" && invoiceNumberOf(v) ? `<button class="btn secondary small" data-inv-remplacer="${v.id}">Remplacer par une autre facture…</button>` : ""}<button class="btn danger small" data-del-invoice="${v.id}">Supprimer la facture</button></div>`;
 }
 
 // ----------------------------- Catégories -----------------------------
@@ -5824,13 +5842,14 @@ function bankInternalFor(op) {
 }
 // Virement vers (ou depuis) un associé : par défaut un remboursement de créance (frais avancés,
 // charges d'un exercice précédent), hors résultat. Les associés sont les contacts « Associé ».
-function bankAssociateFor(op) {
-  const who = normName(bankCounterparty(op)); if (!who) return false;
-  return state.contacts.filter((c) => c.category === "associe").some((c) => {
+function bankAssociateOf(op) {
+  const who = normName(bankCounterparty(op)); if (!who) return null;
+  return state.contacts.filter((c) => c.category === "associe").find((c) => {
     const words = normName(`${c.firstName || ""} ${c.lastName || ""}`).split(" ").filter((w) => w.length >= 2);
     return words.length && words.every((w) => (" " + who + " ").indexOf(" " + w + " ") > -1);
-  });
+  }) || null;
 }
+const bankAssociateFor = (op) => !!bankAssociateOf(op);
 function bankRuleFor(op) {
   const hay = bankHaystack(op);
   const sens = op.montant >= 0 ? "credit" : "debit";
@@ -5842,9 +5861,14 @@ function bankRuleFor(op) {
   if (d) return { categoryName: d.cat, noReceipt: d.noReceipt, source: "défaut", nature: d.nature };
   return { categoryName: "", noReceipt: false, source: null };
 }
+// Identifiant d'une catégorie créée par l'app : fixe, tiré du nom. Deux appareils qui la créent chacun de leur côté
+// avant de se synchroniser n'en font qu'une à la fusion (avec un identifiant au hasard, chacun gardait la sienne).
+const catIdDe = (name) => "cat-" + normName(name).toLowerCase().replace(/ /g, "-");
 function ensureCategory(name, nature) {
   if (!name) return;
-  if (!state.categories.some((c) => c.name === name)) state.categories.push({ id: uid(), name, nature: nature || "charge" });
+  if (state.categories.some((c) => c.name === name)) return;
+  const id = catIdDe(name);
+  state.categories.push({ id: state.categories.some((c) => c.id === id) ? uid() : id, name, nature: nature || "charge" });
 }
 // Société rattachée à un compte : correspondance mémorisée, sinon devinée d'après le titulaire.
 function bankCompanyFor(compte, titulaire) {
@@ -5880,7 +5904,8 @@ let clientsAll = false;
 const CLIENTS_DEPUIS = "2026-01-01";
 function clientFacturesPending() {
   const linked = new Set(state.invoices.map((v) => v.bankFactureId).filter(Boolean));
-  return banqueFacturesClients().filter((f) => !linked.has(f.fileId) && (clientsAll || (f.client.date || f.date || "") >= CLIENTS_DEPUIS))
+  const dec = state.rapDecisions || {};   // une facture remplacée par une autre n'est plus proposée
+  return banqueFacturesClients().filter((f) => !linked.has(f.fileId) && !dec["fr:" + f.client.numero] && (clientsAll || (f.client.date || f.date || "") >= CLIENTS_DEPUIS))
     .sort((a, b) => (b.client.date || b.date || "").localeCompare(a.client.date || a.date || ""));
 }
 // Le virement qui encaisse une facture client : il cite son numéro ; à défaut, même montant TTC au
@@ -5935,6 +5960,45 @@ function importClientFacture(f) {
   if (!v.contactId && c.client) { const n = normName(c.client); const ct = state.contacts.find((x) => { const o = normName(x.organization); return o && (o === n || n.indexOf(o) === 0 || o.indexOf(n) === 0); }); if (ct) v.contactId = ct.id; }
   if (!v.bankOpId) { const op = clientPaymentOp(c); if (op) markClientInvoicePaid(v, op); }
   return { v, created };
+}
+// Facture émise remplacée par une autre (montant corrigé, facture refaite) : l'écriture de l'ancienne quitte l'app —
+// son PDF reste sur le Drive —, et son numéro renvoie au nouveau : un virement qui cite l'ancien règle le nouveau, et
+// l'ancien PDF n'est plus proposé à l'import. La décision est gardée : « fr:<ancien numéro> » → nouveau numéro.
+function numRemplacant(num) { const dec = state.rapDecisions || {}; let n = num, k = 0; while (n && dec["fr:" + n] && k++ < 10) n = dec["fr:" + n]; return n; }
+function remplacantsPossibles(v) {
+  const num = invoiceNumberOf(v), client = cdrClient(v), dec = state.rapDecisions || {}, linked = new Set(state.invoices.map((x) => x.bankFactureId).filter(Boolean));
+  const app = state.invoices.filter((x) => x.id !== v.id && x.direction === "recette" && invoiceNumberOf(x) && invoiceNumberOf(x) !== num && clientNameMatches(cdrClient(x), client))
+    .map((x) => ({ num: invoiceNumberOf(x), date: x.startDate, ht: Number(x.amount) || 0, v: x }));
+  const drive = banqueFacturesClients().filter((f) => !linked.has(f.fileId) && f.client.numero !== num && !dec["fr:" + f.client.numero] && clientNameMatches(f.client.client || "", client) && !app.some((a) => a.num === f.client.numero))
+    .map((f) => ({ num: f.client.numero, date: f.client.date || f.date, ht: f.client.ht != null ? f.client.ht : f.montant, f }));
+  // Une facture de remplacement est datée du même jour ou après celle qu'elle remplace.
+  return drive.concat(app).filter((c) => String(c.date || "") >= String(v.startDate || "")).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+}
+function remplacerFacture(v, cand) {
+  const num = invoiceNumberOf(v); if (!num || !cand || v.bankOpId) return null;
+  const cible = cand.v || importClientFacture(cand.f).v;
+  rapDec()["fr:" + num] = invoiceNumberOf(cible);
+  state.invoices = state.invoices.filter((x) => x.id !== v.id);
+  return cible;
+}
+function ouvrirRemplacer(id) {
+  const v = state.invoices.find((x) => x.id === id); if (!v) return;
+  const num = invoiceNumberOf(v), C = remplacantsPossibles(v), client = cdrClient(v) || "ce client";
+  const ligne = (c, i) => `<label class="rf-c"><input type="radio" name="rf" value="${i}" ${i === 0 ? "checked" : ""}/><span class="rf-t"><strong>Facture ${esc(c.num)}</strong> · ${esc(fmtDate(c.date))}<span class="muted rf-s">${c.f ? "Sur le Drive, pas encore dans l'app : elle y sera ajoutée" : "Déjà dans l'app" + (c.v.status === "payee" ? " · payée" : "")}</span></span><span class="rf-mt">${euros(c.ht)} HT</span></label>`;
+  const corps = v.bankOpId ? `<div class="cdr-rc-res">Cette facture est rattachée à un encaissement du relevé : elle ne peut pas être remplacée.</div>`
+    : C.length ? `<div class="rf-liste">${C.map(ligne).join("")}</div>`
+    : `<div class="cdr-rc-res">Aucune autre facture de ${esc(client)} n'est encore lue. Déposez la nouvelle facture dans le dossier de facturation du Drive : le script la lit à son prochain passage (dans l'heure). Revenez ensuite ici.</div>`;
+  showModal(`<div class="modal-head"><strong class="grow">Remplacer la facture ${esc(num)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">La facture ${esc(num)} (${euros(v.amount)} HT) quitte le chiffre d'affaires ; celle que vous choisissez la remplace. Son PDF reste sur le Drive. Un virement qui citerait le ${esc(num)} réglera la nouvelle.</div>
+    ${corps}
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-rf-annuler>Annuler</button>${C.length && !v.bankOpId ? '<button class="btn" data-rf-ok>Remplacer</button>' : ""}</div>`);
+  document.querySelectorAll("[data-modal-close], [data-rf-annuler]").forEach((b) => (b.onclick = closeModal));
+  const ok = document.querySelector("[data-rf-ok]"); if (!ok) return;
+  ok.onclick = () => {
+    const r = document.querySelector('input[name="rf"]:checked'), cible = r && remplacerFacture(v, C[Number(r.value)]); if (!cible) return;
+    save(); closeModal(); view = { section: "finances", detailId: cible.id }; render();
+    toast(`Facture ${num} remplacée par la ${invoiceNumberOf(cible)}.`);
+  };
 }
 function importClientFactures(list) {
   let created = 0, completed = 0, paid = 0;
@@ -5995,7 +6059,7 @@ function importReleve(r) {
     if (state.bankSkip[op.id] || invoiceOfOp(op.id)) return;
     const full = Object.assign({ _compte: r.compte, _titulaire: r.titulaire }, op);
     // Virement reçu qui cite une facture client : c'est son encaissement, pas une nouvelle recette.
-    const num = bankOpClientNumber(full, known);
+    const num = numRemplacant(bankOpClientNumber(full, known));   // le numéro d'une facture remplacée renvoie à la nouvelle
     if (num) {
       let v = clientInvoiceByNumber(num);
       if (!v) { const f = banqueFacturesClients().find((x) => x.client.numero === num); if (f) v = importClientFacture(f).v; }
@@ -6975,14 +7039,15 @@ function invoicePaymentFields(v) {
 // ----------------------------- Compte courant d'associé -----------------------------
 function financeCCA() {
   const asso = associates();
-  const actifs = asso.filter((c) => Math.abs(ccaBalance(c.id)) > 0.005 || state.ccaMovements.some((m) => m.associateId === c.id) || state.invoices.some((v) => paidByAssociate(v) && v.associateId === c.id));
+  const mvts = ccaMouvements();
+  const actifs = asso.filter((c) => Math.abs(ccaBalance(c.id)) > 0.005 || mvts.some((m) => m.associateId === c.id) || state.invoices.some((v) => paidByAssociate(v) && v.associateId === c.id));
   const total = actifs.reduce((t, c) => t + ccaBalance(c.id), 0);
   const cards = actifs.map((c) => {
     const solde = ccaBalance(c.id);
     const parSociete = state.companies.map((co) => ({ co, s: ccaBalance(c.id, co.id) })).filter((x) => Math.abs(x.s) > 0.005);
     const lines = ccaLines(c.id).slice(0, 500).map((l) => `<tr${l.movementId ? ` data-edit-cca="${esc(l.movementId)}" style="cursor:pointer" title="Modifier ce mouvement"` : ""}>
       <td style="white-space:nowrap">${esc(fmtDate(l.date))}</td>
-      <td>${esc(l.label)}<div class="muted" style="font-size:12px">${esc(l.kind)}${l.detail ? " · " + esc(l.detail) : ""}</div></td>
+      <td>${esc(l.label)}<div class="muted" style="font-size:12px">${esc(l.kind)}${l.opId ? " · d'après le relevé" : ""}${l.detail ? " · " + esc(l.detail) : ""}${l.opId ? ` <button type="button" class="cca-pas" data-cca-pas="${esc(l.opId)}">Ce n'est pas le compte courant</button>` : ""}</div></td>
       <td class="num" style="color:${l.amount >= 0 ? "var(--positive)" : "#d23c3c"}">${euros(l.amount)}</td></tr>`).join("");
     return `<div class="card" style="margin-bottom:12px">
       <div class="inline"><strong class="grow">${esc(contactName(c))}</strong>
@@ -8550,6 +8615,7 @@ function wire() {
   c.querySelectorAll("[data-del-mission]").forEach((b) => b.onclick = () => { if (confirm("Supprimer ce projet ? Ses tâches sont conservées, sans projet.")) { state.tasks.forEach((t) => { if (t.missionId === b.dataset.delMission) t.missionId = null; }); state.missions = state.missions.filter((m) => m.id !== b.dataset.delMission); save(); go("missions"); } });
   c.querySelectorAll("[data-del-contact]").forEach((b) => b.onclick = () => { if (confirm("Supprimer ce contact ?")) { state.contacts = state.contacts.filter((x) => x.id !== b.dataset.delContact); save(); go("contacts"); } });
   c.querySelectorAll("[data-del-company]").forEach((b) => b.onclick = () => { if (confirm("Supprimer cette société ?")) { state.companies = state.companies.filter((x) => x.id !== b.dataset.delCompany); save(); go("groupe"); } });
+  c.querySelectorAll("[data-inv-remplacer]").forEach((b) => b.onclick = () => ouvrirRemplacer(b.dataset.invRemplacer));
   c.querySelectorAll("[data-del-invoice]").forEach((b) => b.onclick = () => { if (confirm("Supprimer cette facture ?")) { state.invoices = state.invoices.filter((x) => x.id !== b.dataset.delInvoice); save(); view.detailId = null; go("finances"); } });
 
   // activités (société)
@@ -8599,6 +8665,7 @@ function wire() {
   // compte courant d'associé
   c.querySelectorAll("[data-add-cca]").forEach((b) => b.onclick = () => ccaEditor(null, b.dataset.addCca));
   c.querySelectorAll("[data-edit-cca]").forEach((b) => b.onclick = () => ccaEditor(b.dataset.editCca));
+  c.querySelectorAll("[data-cca-pas]").forEach((b) => b.onclick = (e) => { e.stopPropagation(); rapDec()["va:" + b.dataset.ccaPas] = "non"; save(); render(); toast("Virement retiré du compte courant."); });
 
   // salaires
   const salMonth = c.querySelector("#salMonth"); if (salMonth) salMonth.onchange = () => { salaryMonth = salMonth.value; render(); };
@@ -9826,8 +9893,20 @@ handleAddContactParam();
 // résultat (jusqu'en v176, l'app la créait en charge). Enregistrement « silencieux » : une correction faite au
 // démarrage ne doit pas dater la copie locale comme récente — une copie ancienne passerait alors pour la bonne
 // et écraserait le Drive à la fusion. Les calculs n'en dépendent pas (catNature).
-(function tvaHorsResultat() {
+// Une même catégorie en plusieurs exemplaires (créée sur plusieurs appareils avant leur synchronisation) n'en garde
+// qu'un : l'identifiant fixe s'il existe, sinon le plus petit — le même choix sur chaque appareil, pour qu'il en
+// reste toujours un après la fusion. Les écritures désignent leur catégorie par son nom : rien d'autre ne change.
+(function categoriesPropres() {
   let n = 0; state.categories.forEach((c) => { if (c && normName(c.name) === "TVA" && c.nature !== "bilan") { c.nature = "bilan"; n++; } });
+  const groupes = {};
+  state.categories.forEach((c) => { if (!c || !String(c.name || "").trim()) return; const k = c.name + "\u0000" + catNature(c); (groupes[k] = groupes[k] || []).push(c); });
+  const retirer = new Set();
+  Object.keys(groupes).forEach((k) => {
+    const g = groupes[k]; if (g.length < 2) return;
+    const garde = g.find((c) => c.id === catIdDe(c.name)) || g.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))[0];
+    g.forEach((c) => { if (c !== garde) retirer.add(c); });
+  });
+  if (retirer.size) { state.categories = state.categories.filter((c) => !retirer.has(c)); n += retirer.size; }
   if (n) save({ silent: true });
 })();
 // Passage à IndexedDB (v176) : l'état et la base y sont recopiés tels quels — l'état d'abord —, puis la base,

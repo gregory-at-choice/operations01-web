@@ -1196,3 +1196,13 @@ label.field[hidden] { display: none; }
 .cdr-rc-l .cdr-rc-cat { flex: 1; min-width: 0; }
 .cdr-rc-l .cdr-mt { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cdr-rc-res { font-size: 13px; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--bg); }
+/* Compte courant : virement compté d'après le relevé (v179) */
+.cca-pas { font: inherit; font-size: 12px; color: var(--primary); font-weight: 600; background: none; border: 0; padding: 0 2px; margin-left: 4px; cursor: pointer; }
+.cca-pas:hover { text-decoration: underline; }
+/* Remplacer une facture émise (v179) */
+.rf-liste { border-top: 1px solid var(--line); }
+.rf-c { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--line); cursor: pointer; font-size: 14px; }
+.rf-c input { width: 18px; height: 18px; padding: 0; margin: 2px 0 0; flex: none; accent-color: var(--primary); }
+.rf-t { flex: 1; min-width: 0; }
+.rf-s { display: block; font-size: 12px; margin-top: 2px; }
+.rf-mt { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }

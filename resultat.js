@@ -61,8 +61,8 @@ function cdrReglements(L) {
   B.forEach((b) => {
     const hay = (b.title || "") + " " + (b.bankDetail || ""), re = /\b(\d{5})\b/g; let m, cite = "";
     while ((m = re.exec(hay))) {
-      const f = parNum[m[1]];
-      if (f && !pris.has(f.id)) { out[b.id] = { f, sur: true, raison: "le virement cite la facture " + m[1] }; pris.add(f.id); return; }
+      const n = numRemplacant(m[1]), f = parNum[n];   // une facture remplacée renvoie à la nouvelle
+      if (f && !pris.has(f.id)) { out[b.id] = { f, sur: true, raison: "le virement cite la facture " + m[1] + (n !== m[1] ? ", remplacée par la " + n : "") }; pris.add(f.id); return; }
       // Un numéro voisin de ceux de vos factures : une facture qui n'est pas (encore) dans l'app.
       if (!f && !cite && nums.some((k) => Math.abs(k - Number(m[1])) <= 100)) cite = m[1];
     }
@@ -144,7 +144,7 @@ function cdrRembourse(v, fournisseurs) {
 }
 
 function cdrCle() {
-  const dec = typeof rapDec === "function" ? Object.keys(rapDec()).filter((k) => k.indexOf("ed:") === 0).join(",") : "";
+  const D = state.rapDecisions || {}, dec = Object.keys(D).filter((k) => k.indexOf("ed:") === 0 || k.indexOf("fr:") === 0).map((k) => k + "=" + D[k]).join(",");
   return [state.categories.map((c) => c.name + ":" + c.nature).join(","), state.companies.map((c) => c.name).join(","), dec,
     ((banqueStore && banqueStore.comptes) || []).map((c) => c.titulaire).join(","), (banqueStore && banqueStore.qualifsMarque) || "",
     state.invoices.map((v) => [v.id, v.amount, v.vatRate, v.direction, v.categoryName, v.bankOpId, v.bankCompte, v.status, v.payMode, v.startDate, v.paymentDate,

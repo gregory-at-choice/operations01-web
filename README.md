@@ -332,6 +332,14 @@ Dans le détail d'une ligne, chaque écriture venue d'un relevé porte un lien *
 
 Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
+## Compte courant d'après le relevé, facture remplacée, catégories en double (v179)
+
+**Virements dont le motif nomme le compte courant.** Un virement entre le compte de la société et un associé, dont le motif imprimé sur le relevé nomme le compte courant (« CCA », « compte courant »), est compté d'office dans le compte courant : remboursement s'il sort, apport s'il entre (`ccaVirementsReleve`). Ces mouvements sont calculés à partir du relevé, pas enregistrés : deux appareils ne peuvent pas les créer en double, et un mouvement saisi à la main sur la même opération les remplace. L'écran du compte courant les marque « d'après le relevé », avec « Ce n'est pas le compte courant » pour en retirer un (décision `va:<opération>` = `non`). Ils ne sont plus proposés dans Rapprochement → Perso, où restent les virements sans motif explicite. Le compte de résultat n'est pas touché : ces virements étaient déjà hors résultat.
+
+**Remplacer une facture émise.** La fiche d'une facture émise numérotée propose « Remplacer par une autre facture… ». Les remplaçantes possibles sont les factures du même client, datées du même jour ou après : celles déjà dans l'app, et celles lues sur le Drive qui n'y sont pas encore (ajoutées au moment du choix). L'ancienne écriture quitte l'app (son PDF reste sur le Drive) et la décision `fr:<ancien numéro>` = `<nouveau numéro>` est gardée : l'ancienne n'est plus proposée à l'import, et un virement qui cite l'ancien numéro règle la nouvelle (`numRemplacant`). Une facture déjà rapprochée d'un virement ne se remplace pas.
+
+**Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
+
 ## Stockage sur l'appareil : IndexedDB (v176)
 
 Jusqu'à la v175, l'app rangeait dans `localStorage` deux copies complètes des données : l'état, et la « base » de synchronisation (ce qui est sur le Drive, pour la fusion à trois voies). Safari limite `localStorage` à 5 Mo par site et compte deux octets par caractère dès qu'un texte contient un « € » ou un « → » : les deux copies (≈ 2,4 Mo chacune) ne tenaient plus ensemble, d'où « The quota has been exceeded » sur iPhone. Plus grave, l'état pouvait ne plus s'enregistrer alors que la base, elle, l'était : au démarrage suivant, une copie locale ancienne était comparée à une base plus récente, et ses anciennes versions passaient pour des modifications (et ses fiches absentes pour des suppressions).

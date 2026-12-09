@@ -122,10 +122,11 @@ function rapOpsSansPiece(R) {
   return R.res.opsSansPiece.map((id) => R.O[id]).filter((op) => { if (!op) return false; const st = txStateOf(op); return st === "aimporter" || st === "ajustifier"; })
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
-// Virements entre la société et un associé, pas encore portés au compte courant.
+// Virements entre la société et un associé, pas encore portés au compte courant. Ceux dont le motif cite le
+// compte courant y sont déjà, d'office (ccaVirementsReleve) : il n'y a rien à confirmer.
 function rapVirementsAssocie(R) {
   const dec = rapDec(), deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean));
-  return Object.keys(R.O).map((id) => R.O[id]).filter((op) => /VIR/i.test(op.nature || "") && !deja.has(op.id) && dec["va:" + op.id] !== "non" && bankAssociateFor(op))
+  return Object.keys(R.O).map((id) => R.O[id]).filter((op) => /VIR/i.test(op.nature || "") && !deja.has(op.id) && dec["va:" + op.id] !== "non" && !MOTIF_CCA.test(rapMotif(op)) && bankAssociateFor(op))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 // Motif imprimé sur le relevé (« MOTIF: Remboursement CCA ») : c'est lui qui dit ce qu'est le virement.
