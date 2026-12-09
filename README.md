@@ -340,6 +340,16 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Corrections par lien : factures d'achat comptabilisées (v184)
+
+Le lien de corrections (« …#corrections=CODE », ou le code collé dans Compte de résultat → « Corrections… ») peut aussi comptabiliser des factures d'achat du Drive qui n'ont pas encore d'écriture : pour chacune, sa date, son TTC et sa TVA lus sur la facture, le fournisseur, la catégorie, et éventuellement le débit du relevé qui la règle.
+- La fenêtre liste les factures par catégorie, avec le total HT, la TVA (récupérable au paiement, selon la catégorie), celles réglées par le relevé et celles à payer. Rien ne change avant « Appliquer ».
+- Le débit cité doit avoir le montant de la facture, ne pas être ignoré et n'avoir aucun autre justificatif ; son écriture devient celle de la facture (même date, même montant). Sinon la facture reste à payer, et le virement suivant du fournisseur, du même montant, la réglera à l'import du relevé, sans seconde charge.
+- Une facture déjà comptabilisée est laissée telle quelle : relire le lien n'ajoute rien.
+- Format : `a: [[fileId, k, date, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou ""]]`, à côté de `c`, `o`, `r` et `f`.
+
+Fenêtre Échéancier : quand on relit les liens pendant une lecture en cours, seule la dernière lecture demandée s'affiche.
+
 ## TVA récupérable par catégorie ; contrôle de la TVA des justificatifs (v183)
 
 **TVA récupérable ou non.** Chaque catégorie de charges porte une case « TVA récupérable » (Finances → Catégories). À défaut de réglage, elle est décochée pour les noms qui évoquent une assurance, un loyer ou des locaux, un transport de personnes (avion, train, taxi, VTC), un hébergement, des intérêts ou un emprunt, un don, des impôts et taxes, des salaires (`tvaRecuperable`). Pour une telle dépense, la déclaration ne déduit pas la TVA saisie et le compte de résultat compte le TTC. Le formulaire « Comptabiliser » et le lot n'y proposent pas de TVA.

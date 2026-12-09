@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v183";
+const APP_VERSION = "v184";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -7062,29 +7062,35 @@ function txLotTvaDe(x, ttc, o) {
   const h = htAuTaux(ttc, Number(o.taux) || 0); return Math.round((ttc - h.amount) * 100) / 100;
 }
 const txLotTitre = (x, four) => (four + (x.p && x.p.objet ? " — " + String(x.p.objet).slice(0, 60) : "") + (x.numero ? " (" + x.numero + ")" : "")).trim();
+// Écriture d'une facture d'achat du Drive (élément x d'un lot) : réglée par le débit `op` du relevé (`sur` : celui que le
+// rapprochement tient pour certain), sinon « à payer ». o : { fournisseur, cat, mode, tva, taux, soc }. Renvoie l'écriture, ou null.
+function txAchatEcrire(x, op, sur, o, R) {
+  const { f, u } = x;
+  if (state.invoices.some((v) => v.bankFactureId === f.fileId)) return null;   // déjà comptabilisée entre-temps
+  let inv;
+  if (op) {
+    if (u) { if (!rapAppliquer(R, u, sur ? null : op.id)) return null; }
+    else { const i0 = txImportOp(op); if (!i0 || (i0.bankFactureId && i0.bankFactureId !== f.fileId)) return null; i0.receiptUrl = f.url; i0.bankFactureId = f.fileId; i0.noReceipt = false; }
+    inv = invoiceOfOp(op.id); if (!inv) return null;
+    const ttc = Math.abs(op.montant), h = htEtTaux(ttc, txLotTvaDe(x, ttc, o)); inv.amount = h.amount; inv.vatRate = h.vatRate;
+  } else {
+    const h = htEtTaux(x.ttc, txLotTvaDe(x, x.ttc, o));
+    inv = { id: uid(), title: "", reference: "", direction: "depense", status: "aPayer", amount: h.amount, vatRate: h.vatRate, startDate: x.date, hasDueDate: false, dueDate: "", paymentDate: "",
+      companyId: o.soc, contactId: null, categoryName: "", payMode: "compte", accountId: null, associateId: null, receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
+    const pieces = u ? rapPiecesDe(R, [u]) : null; if (pieces) inv.bankPieceIds = pieces;
+    state.invoices.push(inv);
+  }
+  inv.title = txLotTitre(x, o.fournisseur); inv.categoryName = o.cat; inv.fournisseur = o.fournisseur; if (x.numero) inv.reference = x.numero;
+  return inv;
+}
 // Crée les écritures du lot. o : { fournisseur, cat, mode, tva, taux, relier, soc }. Renvoie { n, payees }.
 function txLotComptabiliser(lot, o) {
   const R = rapCalcul(), plan = txLotPlan(lot, o.relier, o.fournisseur);
   let n = 0, payees = 0;
   // Les débits d'abord : importer une opération ne doit pas régler l'une des écritures « à payer » créées ici.
   plan.filter((l) => l.op).concat(plan.filter((l) => !l.op)).forEach((l) => {
-    const { f, u } = l.x;
-    if (state.invoices.some((v) => v.bankFactureId === f.fileId)) return;   // déjà comptabilisée entre-temps
-    let inv;
-    if (l.op) {
-      if (u) { if (!rapAppliquer(R, u, l.sur ? null : l.op.id)) return; }
-      else { const i0 = txImportOp(l.op); if (!i0 || (i0.bankFactureId && i0.bankFactureId !== f.fileId)) return; i0.receiptUrl = f.url; i0.bankFactureId = f.fileId; i0.noReceipt = false; }
-      inv = invoiceOfOp(l.op.id); if (!inv) return;
-      const ttc = Math.abs(l.op.montant), h = htEtTaux(ttc, txLotTvaDe(l.x, ttc, o)); inv.amount = h.amount; inv.vatRate = h.vatRate;
-      payees++;
-    } else {
-      const h = htEtTaux(l.x.ttc, txLotTvaDe(l.x, l.x.ttc, o));
-      inv = { id: uid(), title: "", reference: "", direction: "depense", status: "aPayer", amount: h.amount, vatRate: h.vatRate, startDate: l.x.date, hasDueDate: false, dueDate: "", paymentDate: "",
-        companyId: o.soc, contactId: null, categoryName: "", payMode: "compte", accountId: null, associateId: null, receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
-      const pieces = u ? rapPiecesDe(R, [u]) : null; if (pieces) inv.bankPieceIds = pieces;
-      state.invoices.push(inv);
-    }
-    inv.title = txLotTitre(l.x, o.fournisseur); inv.categoryName = o.cat; inv.fournisseur = o.fournisseur; if (l.x.numero) inv.reference = l.x.numero;
+    if (!txAchatEcrire(l.x, l.op, l.sur, o, R)) return;
+    if (l.op) payees++;
     n++;
   });
   return { n, payees };
@@ -7313,10 +7319,13 @@ function ouvrirEcheancier(op0) {
 // à coller dans « Compte de résultat → Corrections… ». Rien n'est modifié avant « Appliquer » : la fenêtre montre
 // chaque opération, sa catégorie actuelle et la nouvelle. Le code ne peut que : créer une catégorie (nom, nature),
 // classer une opération des relevés (importée au besoin), retenir une règle pour les opérations à venir, réunir une
-// saisie et l'opération du relevé qu'elle double, de même montant. Aucun montant ne change, rien n'est supprimé hors de
-// ces doublons, rien n'est envoyé. Une opération introuvable, ignorée ou vers une catégorie inconnue reste de côté.
+// saisie et l'opération du relevé qu'elle double, de même montant, comptabiliser une facture d'achat du Drive pas encore
+// comptabilisée (date, TTC et TVA lus sur la facture), réglée par le débit du relevé cité s'il a ce montant et aucun autre
+// justificatif, sinon à payer. Les opérations gardent leur montant, rien n'est supprimé hors des doublons, rien n'est
+// envoyé. Une opération ou une facture introuvable, ignorée ou vers une catégorie inconnue reste de côté.
 // Format (JSON en base64url) : { v: 1, t: titre, k: [catégories citées], c: [[nom, nature]], o: [[opId ou écriture hors relevé, k]],
-// r: [[motif, k, sens]], f: [[écriture, opId, 1 si sa pièce est un autre document du même paiement]] }.
+// r: [[motif, k, sens]], f: [[écriture, opId, 1 si sa pièce est un autre document du même paiement]],
+// a: [[fileId, k, date, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou ""]] }.
 let correctionsEnAttente = null;
 function correctionsDecoder(texte) {
   const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
@@ -7333,6 +7342,9 @@ function correctionsDecoder(texte) {
       ops: liste(j.o).filter((o) => str(o[0], 120) && k[o[1]]).map((o) => ({ id: o[0], cat: k[o[1]] })),
       regles: liste(j.r).filter((r) => str(r[0], 60) && r[0].trim().length >= 3 && !motifInutilisable(r[0].toUpperCase().trim()) && k[r[1]] && (r[2] === "debit" || r[2] === "credit")).map((r) => ({ motif: r[0].toUpperCase().trim(), cat: k[r[1]], sens: r[2] })),
       fusions: liste(j.f).filter((f) => str(f[0], 60) && str(f[1], 120)).map((f) => ({ ecr: f[0], op: f[1], autrePiece: f[2] === 1 })),
+      achats: liste(j.a).filter((a) => str(a[0], 80) && k[a[1]] && jourOk(a[2]) && Number.isFinite(a[3]) && a[3] > 0 && Number.isFinite(a[4]) && a[4] >= 0 && a[4] < a[3] && str(a[6], 80))
+        .map((a) => ({ fileId: a[0].trim(), cat: k[a[1]], date: a[2], ttc: Math.round(a[3] * 100) / 100, tva: Math.round(a[4] * 100) / 100, numero: str(a[5], 40) ? a[5].trim() : "",
+          fournisseur: a[6].trim().replace(/\s+/g, " "), objet: str(a[7], 120) ? a[7].trim() : "", op: str(a[8], 120) ? a[8] : "" })),
     };
   } catch (e) { return null; }
 }
@@ -7361,9 +7373,20 @@ function correctionsPlan(c) {
     const da = a && a.receiptUrl ? doc(a) : null, db = b && b.receiptUrl ? doc(b) : null;
     return { a, op, etat, ecarter: etat === "ok" && da && b && b.receiptUrl && (!db || db.fileId !== da.fileId) ? da.fileId : "" };
   });
+  // Facture d'achat du Drive : réglée par le débit cité s'il a son montant, n'est pas ignoré et n'a aucun autre
+  // justificatif ; sinon à payer, que le virement réglera à l'import du relevé. Déjà comptabilisée : rien à faire.
+  const pris = new Set();
+  const achats = (c.achats || []).map((x) => {
+    const f = banqueFactures().find((g) => g.fileId === x.fileId) || null, o = x.op ? O[x.op] || null : null, io = o ? invoiceOfOp(o.id) : null;
+    const deja = state.invoices.some((v) => v.bankFactureId === x.fileId || (v.bankFactureIds || []).indexOf(x.fileId) > -1);
+    const opOk = !!(o && !pris.has(o.id) && o.montant < 0 && cents(-o.montant) === cents(x.ttc) && txStateOf(o) !== "ignoree" && !(io && (io.bankFactureId || io.receiptUrl || (io.bankFactureIds || []).length)));
+    const etat = deja ? "deja" : !f ? "absente" : !existe(x.cat) ? "categorie" : "ok";
+    if (etat === "ok" && opOk) pris.add(o.id);
+    return { x, f, op: etat === "ok" && opOk ? o : null, opRefuse: etat === "ok" && !!x.op && !opOk, etat };
+  });
   const cats = c.cats.filter((x) => !state.categories.some((y) => y.name === x.name));
   const regles = c.regles.filter((r) => !state.bankRules.some((y) => String(y.motif).toUpperCase() === r.motif && y.categoryName === r.cat && (!y.sens || y.sens === r.sens)));
-  return { ops, fus, cats, regles };
+  return { ops, fus, cats, regles, achats };
 }
 function correctionsAppliquer(c) {
   const P = correctionsPlan(c);
@@ -7389,21 +7412,47 @@ function correctionsAppliquer(c) {
     const lbl = bankOpLabel(x.op); if (/^Carte \d/.test(inv.title || "") && !/^Carte \d/.test(lbl)) inv.title = lbl;
     if (x.etat === "ok") { inv.categoryName = x.x.cat; n++; }
   });
-  return { n, f, regles: P.regles.length, cats: P.cats.length };
+  // Factures d'achat : comme « Comptabiliser ensemble », avec la TVA lue sur chacune (récupérable selon la catégorie).
+  let a = 0, ap = 0;
+  const achats = P.achats.filter((x) => x.etat === "ok");
+  if (achats.length) {
+    const R = rapCalcul(), soc = rapSociete() || (state.companies[0] ? state.companies[0].id : null);
+    // Les débits d'abord : importer une opération ne doit pas régler l'une des écritures « à payer » créées ici.
+    achats.filter((x) => x.op).concat(achats.filter((x) => !x.op)).forEach((x) => {
+      const el = { f: x.f, p: { tva: x.x.tva, ttc: x.x.ttc, objet: x.x.objet, confiance: "haute" }, u: null, ttc: x.x.ttc, date: x.x.date, numero: x.x.numero };
+      if (!txAchatEcrire(el, x.op, false, { fournisseur: x.x.fournisseur, cat: x.x.cat, mode: "lue", tva: true, soc }, R)) return;
+      a++; if (x.op) ap++;
+    });
+  }
+  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap };
 }
 function ouvrirCorrections(c) {
   const P = correctionsPlan(c), ok = P.ops.filter((x) => x.etat === "ok"), fus = P.fus.filter((x) => x.etat === "ok");
   const ETATS = { absente: "introuvable", categorie: "catégorie inconnue", ignoree: "opération ignorée", montant: "montants différents", justifiee: "l'opération a déjà un autre justificatif" };
   const restes = P.ops.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "opération inconnue") + " : " + ETATS[x.etat])
-    .concat(P.fus.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]));
-  const deja = P.ops.filter((x) => x.etat === "deja").length + P.fus.filter((x) => x.etat === "deja").length;
+    .concat(P.fus.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]))
+    .concat(P.achats.filter((x) => x.etat === "absente" || x.etat === "categorie").map((x) => (x.x.numero || "facture") + " : " + (x.etat === "absente" ? "facture introuvable sur le Drive" : "catégorie inconnue")));
+  const achOk = P.achats.filter((x) => x.etat === "ok");
+  const deja = P.ops.filter((x) => x.etat === "deja").length + P.fus.filter((x) => x.etat === "deja").length + P.achats.filter((x) => x.etat === "deja").length;
   const groupes = {}; ok.forEach((x) => (groupes[x.x.cat] = groupes[x.x.cat] || []).push(x));
   const nat = (n) => ((NATURES.find((x) => x.code === n) || {}).label || n).toLowerCase();
   const ligne = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)}${x.ecr ? " (hors relevé)" : ""} · <span class="muted">${x.inv ? (x.de ? "était « " + esc(x.de) + " »" : "sans catégorie") : "à importer"}</span></span><span class="cdr-mt">${euros(x.montant)}</span></div>`;
-  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length;
+  // Factures d'achat, par catégorie : HT et TVA (récupérable selon la catégorie), réglées par le relevé ou à payer.
+  const natDe = (cat) => { const k = state.categories.find((y) => y.name === cat) || c.cats.find((y) => y.name === cat); return k ? k.nature : "charge"; };
+  const tvaAch = (x) => (natDe(x.x.cat) === "produit" || !(state.categories.some((y) => y.name === x.x.cat) ? tvaRecuperable(x.x.cat) : tvaRecupDefaut(x.x.cat)) ? 0 : x.x.tva);
+  const gAch = {}; achOk.forEach((x) => (gAch[x.x.cat] = gAch[x.x.cat] || []).push(x));
+  const blocAch = (k) => {
+    const l = gAch[k].slice().sort((a, b) => String(a.x.date).localeCompare(String(b.x.date)) || String(a.x.numero).localeCompare(String(b.x.numero), "fr", { numeric: true }));
+    const cs = (f) => l.reduce((t, x) => t + Math.round(f(x) * 100), 0) / 100, fours = [...new Set(l.map((x) => x.x.fournisseur))];
+    const ttc = cs((x) => x.x.ttc), tva = cs(tvaAch), payes = l.filter((x) => x.op), dus = l.filter((x) => !x.op), nat0 = natDe(k);
+    const res = `${nat0 === "bilan" ? "Hors résultat" : nat0 === "produit" ? "Produits" : "Charges"} : ${euros(cs((x) => htEtTaux(x.x.ttc, tvaAch(x)).amount))} HT${tva ? ` · TVA ${euros(tva)}, récupérable au paiement` : ""}${payes.length ? ` · ${payes.length} réglée${payes.length > 1 ? "s" : ""} par le relevé` : ""}${dus.length ? ` · ${dus.length} à payer : ${euros(cs((x) => (x.op ? 0 : x.x.ttc)))}` : ""}.`;
+    return `<details class="cdr-rc-ops" open><summary><strong>${esc(k)}</strong> · ${l.length} facture${l.length > 1 ? "s" : ""} ${esc(fours.join(", "))} · ${euros(ttc)} TTC</summary><div class="cdr-rc-liste">${l.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.x.date))}</span><span class="cdr-rc-cat">${esc(x.x.numero || x.f.nom || "Facture")} · <span class="muted">${x.op ? `réglée par le virement du ${esc(fmtDate(x.op.date))}` : x.opRefuse ? "à payer (le virement cité n'est plus libre)" : "à payer"}</span></span><span class="cdr-mt">${euros(x.x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">${res}</div>`;
+  };
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length;
   showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
-    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les montants ne changent pas : seulement les catégories, les règles et les doublons ci-dessous. Touchez une catégorie pour voir ses opérations.</div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement les catégories, les règles et les doublons ci-dessous${achOk.length ? ", et les factures listées, comptabilisées avec le montant et la TVA lus sur chacune" : ""}. Touchez une catégorie pour voir ses opérations.</div>
     ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
+    ${Object.keys(gAch).map(blocAch).join("")}
     ${Object.keys(groupes).map((k) => `<details class="cdr-rc-ops"><summary><strong>${esc(k)}</strong> · ${groupes[k].length} opération${groupes[k].length > 1 ? "s" : ""} · ${euros(groupes[k].reduce((t, x) => t + Math.abs(x.montant), 0))}</summary><div class="cdr-rc-liste">${groupes[k].map(ligne).join("")}</div></details>`).join("")}
     ${fus.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}</div></details>` : ""}
     ${P.regles.length ? `<div class="muted" style="font-size:13px;margin:8px 0">Opérations à venir : ${P.regles.map((r) => `« ${esc(r.motif)} » → ${esc(r.cat)}`).join(" · ")}.</div>` : ""}
@@ -7414,7 +7463,12 @@ function ouvrirCorrections(c) {
   document.querySelector("[data-corr-ok]").onclick = () => {
     const r = correctionsAppliquer(c);
     save(); closeModal(); render();
-    toast(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}${r.f ? ` · ${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}` : ""}${r.regles ? ` · ${r.regles} règle${r.regles > 1 ? "s" : ""}` : ""} ✓`);
+    const parts = [];
+    if (r.n || !r.achats) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.achats) parts.push(`${r.achats} facture${r.achats > 1 ? "s" : ""} comptabilisée${r.achats > 1 ? "s" : ""}`);
+    if (r.f) parts.push(`${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}`);
+    if (r.regles) parts.push(`${r.regles} règle${r.regles > 1 ? "s" : ""}`);
+    toast(parts.join(" · ") + " ✓");
   };
 }
 // Le code d'un lien ou collé : les relevés doivent être lus pour retrouver les opérations.
