@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v181";
+const APP_VERSION = "v182";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5800,7 +5800,11 @@ const bankHaystack = (op) => ((op.nature || "") + " " + (op.detail || "")).toUpp
 function bankCounterparty(op) {
   const d = " " + (op.detail || "") + " ";
   const m = /(?:POUR CPTE DE:|DE:|POUR:)\s*(.+?)\s+(?:ID:|REF:|REF |DATE:|MOTIF:|REMISE|CHEZ:|MANDAT|\d{2} \d{2} SG)/.exec(d) || /(?:POUR CPTE DE:|DE:|POUR:)\s*([^:]{2,40})$/.exec(d.trim());
-  return m ? m[1].trim() : "";
+  if (m) return m[1].trim();
+  // Paiement par carte au format « CARTE X1234 28/01 COMMERCANT*REF-123 » : le commerçant, sans sa référence.
+  const c = /^CARTE\s*X\d{4}\s*\d{2}\/\d{2}\s*(.+)$/i.exec(String(op.nature || "").trim());
+  if (c) { const s = c[1].replace(/\*.*$/, "").replace(/(\s+\S*\d\S*)+$/, "").trim(); if (s.length >= 2) return s; }
+  return "";
 }
 function bankOpLabel(op) {
   const n = (op.nature || "").toUpperCase(), who = bankCounterparty(op) || op.tiers || "";
@@ -5819,7 +5823,9 @@ function bankOpLabel(op) {
 // Règles par défaut (si aucune règle personnelle ne s'applique). `noReceipt` : le relevé
 // ou l'avis d'échéance suffit, aucune facture n'est attendue.
 const DEFAULT_BANK_RULES = [
-  { re: /ECHEANCEPRET|ECHEANCE PRET|PGE - PRIME/, cat: "Emprunts", nature: "charge", noReceipt: true },
+  // Prime de garantie de l'État d'un PGE : une commission, pas une part de l'échéance.
+  { re: /PGE - PRIME/, cat: "Frais bancaires", nature: "charge", noReceipt: true },
+  { re: /ECHEANCEPRET|ECHEANCE PRET/, cat: "Emprunts", nature: "charge", noReceipt: true },
   { re: /COTISATION.*JAZZ|FRAIS|CIONS?TENUE|COMMISSION|^FACT SGT/, cat: "Frais bancaires", nature: "charge", noReceipt: true },
   { re: /URSSAF/, cat: "Charges sociales", nature: "charge", noReceipt: true },
   { re: /DGFIP.*TVA|TVA\d|MOTIF: TVA/, cat: "TVA", nature: "bilan", noReceipt: true },   // TVA reversée à l'État : hors résultat
@@ -7163,6 +7169,138 @@ function ouvrirEcheancier(op0) {
   peindre();
   if (liens0.length) lire();
 }
+// ---- Corrections de classement reçues (lien ou code) ----
+// Un lot de corrections préparé pour l'utilisateur arrive par un lien « …#corrections=CODE », ou par le code seul,
+// à coller dans « Compte de résultat → Corrections… ». Rien n'est modifié avant « Appliquer » : la fenêtre montre
+// chaque opération, sa catégorie actuelle et la nouvelle. Le code ne peut que : créer une catégorie (nom, nature),
+// classer une opération des relevés (importée au besoin), retenir une règle pour les opérations à venir, réunir une
+// saisie et l'opération du relevé qu'elle double, de même montant. Aucun montant ne change, rien n'est supprimé hors de
+// ces doublons, rien n'est envoyé. Une opération introuvable, ignorée ou vers une catégorie inconnue reste de côté.
+// Format (JSON en base64url) : { v: 1, t: titre, k: [catégories citées], c: [[nom, nature]], o: [[opId ou écriture hors relevé, k]],
+// r: [[motif, k, sens]], f: [[écriture, opId, 1 si sa pièce est un autre document du même paiement]] }.
+let correctionsEnAttente = null;
+function correctionsDecoder(texte) {
+  const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
+  if (!code || code.length > 400000) return null;
+  try {
+    const b64 = code.replace(/-/g, "+").replace(/_/g, "/"), bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+    const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
+    if (!j || j.v !== 1) return null;
+    const str = (x, n) => typeof x === "string" && !!x.trim() && x.length <= n, liste = (x) => (Array.isArray(x) ? x.filter(Array.isArray) : []);
+    const k = Array.isArray(j.k) ? j.k.map((c) => (str(c, 80) ? c.trim() : "")) : [];
+    return {
+      titre: str(j.t, 120) ? j.t.trim() : "Corrections de classement",
+      cats: liste(j.c).filter((c) => str(c[0], 80) && ["charge", "produit", "bilan"].indexOf(c[1]) > -1).map((c) => ({ name: c[0].trim(), nature: c[1] })),
+      ops: liste(j.o).filter((o) => str(o[0], 120) && k[o[1]]).map((o) => ({ id: o[0], cat: k[o[1]] })),
+      regles: liste(j.r).filter((r) => str(r[0], 60) && r[0].trim().length >= 3 && !motifInutilisable(r[0].toUpperCase().trim()) && k[r[1]] && (r[2] === "debit" || r[2] === "credit")).map((r) => ({ motif: r[0].toUpperCase().trim(), cat: k[r[1]], sens: r[2] })),
+      fusions: liste(j.f).filter((f) => str(f[0], 60) && str(f[1], 120)).map((f) => ({ ecr: f[0], op: f[1], autrePiece: f[2] === 1 })),
+    };
+  } catch (e) { return null; }
+}
+function correctionsPlan(c) {
+  const R = rapCalcul(), O = (R && R.O) || {}, cents = (x) => Math.round(x * 100);
+  const existe = (n) => state.categories.some((x) => x.name === n) || c.cats.some((x) => x.name === n);
+  // Une écriture saisie hors relevé (payée par l'associé, par exemple) peut aussi être citée, par son identifiant.
+  const ops = c.ops.map((x) => {
+    const op = O[x.id] || null, ecr = op ? null : state.invoices.find((v) => v.id === x.id && !v.bankOpId) || null, inv = op ? invoiceOfOp(op.id) : ecr;
+    const etat = !op && !ecr ? "absente" : !existe(x.cat) ? "categorie" : op && txStateOf(op) === "ignoree" ? "ignoree" : inv && inv.categoryName === x.cat ? "deja" : "ok";
+    const date = op ? op.date : ecr ? ecr.paymentDate || ecr.startDate : "", libelle = op ? bankOpLabel(op) : ecr ? ecr.title || "Écriture" : "", montant = op ? op.montant : ecr ? (ecr.direction === "recette" ? 1 : -1) * invTTC(ecr) : 0;
+    return { x, op, ecr, inv, de: inv ? inv.categoryName || "" : null, etat, date, libelle, montant };
+  });
+  // Une saisie sans pièce, ou dont la pièce est une autre copie du justificatif de l'opération (même fichier, même
+  // montant), peut doubler une opération justifiée : rien à reprendre, la saisie disparaît. Une pièce différente l'arrête.
+  const doc = (v) => { const id = v.bankFactureId || driveIdOf(v.receiptUrl) || v.receiptFileId; return id ? banqueFactures().find((x) => x.fileId === id) || null : null; };
+  const memePiece = (a, b) => { if (a.receiptUrl === b.receiptUrl) return true; const x = doc(a), y = doc(b); return !!(x && y && x.nom === y.nom && x.montant != null && cents(x.montant) === cents(y.montant)); };
+  // Le lot peut nommer un doublon dont la pièce est un autre document du même paiement (l'avis d'échéance d'un loyer
+  // dont la quittance justifie déjà le prélèvement) : la saisie disparaît, sa pièce reste sur le Drive, écartée.
+  const fus = c.fusions.map((f) => {
+    const a = state.invoices.find((v) => v.id === f.ecr) || null, op = O[f.op] || null, b = op ? invoiceOfOp(op.id) : null;
+    const autre = !!(a && b && b.receiptUrl && a.receiptUrl && !memePiece(a, b));
+    const etat = !a ? (b ? "deja" : "absente") : !op ? "absente" : a.bankOpId || a.direction !== "depense" || (b && b.direction === "recette") ? "absente"
+      : cents(invTTC(a)) !== cents(Math.abs(op.montant)) ? "montant" : autre && !f.autrePiece ? "justifiee" : "ok";
+    // La pièce de la saisie (autre document, ou autre exemplaire du même) ne justifie plus rien : elle quitte la liste des documents à traiter.
+    const da = a && a.receiptUrl ? doc(a) : null, db = b && b.receiptUrl ? doc(b) : null;
+    return { a, op, etat, ecarter: etat === "ok" && da && b && b.receiptUrl && (!db || db.fileId !== da.fileId) ? da.fileId : "" };
+  });
+  const cats = c.cats.filter((x) => !state.categories.some((y) => y.name === x.name));
+  const regles = c.regles.filter((r) => !state.bankRules.some((y) => String(y.motif).toUpperCase() === r.motif && y.categoryName === r.cat && (!y.sens || y.sens === r.sens)));
+  return { ops, fus, cats, regles };
+}
+function correctionsAppliquer(c) {
+  const P = correctionsPlan(c);
+  let n = 0, f = 0;
+  P.cats.forEach((x) => ensureCategory(x.name, x.nature));
+  P.regles.forEach((r) => {
+    const ex = state.bankRules.find((y) => String(y.motif).toUpperCase() === r.motif && (!y.sens || y.sens === r.sens));
+    if (ex) { ex.categoryName = r.cat; ex.sens = r.sens; } else state.bankRules.push({ id: uid(), motif: r.motif, categoryName: r.cat, noReceipt: false, sens: r.sens, createdAt: Date.now() });
+  });
+  // Doublon : l'écriture de l'opération du relevé reste (sa date est celle du paiement) ; la pièce de la saisie en
+  // devient le justificatif, et la saisie, qui la comptait une seconde fois, disparaît. Le fichier reste sur le Drive.
+  P.fus.filter((x) => x.etat === "ok").forEach((x) => {
+    const b = invoiceOfOp(x.op.id) || txImportOp(x.op); if (!b || b.id === x.a.id) return;
+    if (!b.receiptUrl && x.a.receiptUrl) { b.receiptUrl = x.a.receiptUrl; b.noReceipt = false; ["bankFactureId", "bankFactureIds", "bankPieceIds", "receiptFileId"].forEach((k) => { if (x.a[k]) b[k] = x.a[k]; }); }
+    ["categoryName", "contactId"].forEach((k) => { if (!b[k] && x.a[k]) b[k] = x.a[k]; });
+    state.invoices = state.invoices.filter((v) => v.id !== x.a.id); f++;
+    if (x.ecarter && !state.invoices.some((v) => [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl)].concat(v.bankFactureIds || []).indexOf(x.ecarter) > -1)) rapDec()["hc:" + x.ecarter] = 1;
+  });
+  P.ops.filter((x) => x.etat === "ok" || (x.etat === "deja" && x.op)).forEach((x) => {
+    if (x.ecr) { if (!state.invoices.includes(x.ecr)) return; x.ecr.categoryName = x.x.cat; n++; return; }
+    const inv = invoiceOfOp(x.op.id) || (x.etat === "ok" ? txImportOp(x.op) : null); if (!inv) return;
+    // Intitulé repris d'un ancien libellé de carte (montant et pays) : celui du commerçant, désormais lu.
+    const lbl = bankOpLabel(x.op); if (/^Carte \d/.test(inv.title || "") && !/^Carte \d/.test(lbl)) inv.title = lbl;
+    if (x.etat === "ok") { inv.categoryName = x.x.cat; n++; }
+  });
+  return { n, f, regles: P.regles.length, cats: P.cats.length };
+}
+function ouvrirCorrections(c) {
+  const P = correctionsPlan(c), ok = P.ops.filter((x) => x.etat === "ok"), fus = P.fus.filter((x) => x.etat === "ok");
+  const ETATS = { absente: "introuvable", categorie: "catégorie inconnue", ignoree: "opération ignorée", montant: "montants différents", justifiee: "l'opération a déjà un autre justificatif" };
+  const restes = P.ops.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "opération inconnue") + " : " + ETATS[x.etat])
+    .concat(P.fus.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]));
+  const deja = P.ops.filter((x) => x.etat === "deja").length + P.fus.filter((x) => x.etat === "deja").length;
+  const groupes = {}; ok.forEach((x) => (groupes[x.x.cat] = groupes[x.x.cat] || []).push(x));
+  const nat = (n) => ((NATURES.find((x) => x.code === n) || {}).label || n).toLowerCase();
+  const ligne = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)}${x.ecr ? " (hors relevé)" : ""} · <span class="muted">${x.inv ? (x.de ? "était « " + esc(x.de) + " »" : "sans catégorie") : "à importer"}</span></span><span class="cdr-mt">${euros(x.montant)}</span></div>`;
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length;
+  showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les montants ne changent pas : seulement les catégories, les règles et les doublons ci-dessous. Touchez une catégorie pour voir ses opérations.</div>
+    ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
+    ${Object.keys(groupes).map((k) => `<details class="cdr-rc-ops"><summary><strong>${esc(k)}</strong> · ${groupes[k].length} opération${groupes[k].length > 1 ? "s" : ""} · ${euros(groupes[k].reduce((t, x) => t + Math.abs(x.montant), 0))}</summary><div class="cdr-rc-liste">${groupes[k].map(ligne).join("")}</div></details>`).join("")}
+    ${fus.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}</div></details>` : ""}
+    ${P.regles.length ? `<div class="muted" style="font-size:13px;margin:8px 0">Opérations à venir : ${P.regles.map((r) => `« ${esc(r.motif)} » → ${esc(r.cat)}`).join(" · ")}.</div>` : ""}
+    ${restes.length ? `<details class="cdr-rc-ops"><summary class="muted">${restes.length} laissée${restes.length > 1 ? "s" : ""} de côté</summary><div class="muted" style="font-size:12px">${restes.map(esc).join("<br>")}</div></details>` : ""}
+    ${deja ? `<div class="muted" style="font-size:12px;margin-top:6px">${deja} déjà en place.</div>` : ""}
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-corr-annuler>Annuler</button><button class="btn" data-corr-ok ${rien ? "disabled" : ""}>${rien ? "Rien à appliquer" : "Appliquer"}</button></div>`);
+  document.querySelectorAll("[data-modal-close], [data-corr-annuler]").forEach((b) => (b.onclick = closeModal));
+  document.querySelector("[data-corr-ok]").onclick = () => {
+    const r = correctionsAppliquer(c);
+    save(); closeModal(); render();
+    toast(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}${r.f ? ` · ${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}` : ""}${r.regles ? ` · ${r.regles} règle${r.regles > 1 ? "s" : ""}` : ""} ✓`);
+  };
+}
+// Le code d'un lien ou collé : les relevés doivent être lus pour retrouver les opérations.
+async function correctionsLire(texte) {
+  const c = correctionsDecoder(texte);
+  if (!c) { toast("Ce lien ou ce code de corrections n'est pas lisible."); return false; }
+  if (!banqueStore) { toast("Lecture des relevés…"); await loadBanque(true); }
+  if (!banqueStore) { toast("Les relevés ne sont pas lisibles pour l'instant : réessayez une fois le Drive connecté."); return false; }
+  ouvrirCorrections(c); return true;
+}
+function ouvrirCorrectionsSaisie() {
+  showModal(`<div class="modal-head"><strong class="grow">Corrections de classement</strong><button class="btn ghost small" data-modal-close>✕</button></div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Collez le lien ou le code reçu. Chaque changement s'affiche avant d'être appliqué.</div>
+    <label class="field"><span>Lien ou code</span><textarea data-corr-texte rows="4" style="resize:vertical" autocomplete="off"></textarea></label>
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-corr-annuler>Annuler</button><button class="btn" data-corr-lire>Lire</button></div>`);
+  document.querySelectorAll("[data-modal-close], [data-corr-annuler]").forEach((b) => (b.onclick = closeModal));
+  document.querySelector("[data-corr-lire]").onclick = async () => { const t = document.querySelector("[data-corr-texte]").value; closeModal(); await correctionsLire(t); };
+}
+// Lien ouvert : le code est mis de côté (et retiré de l'adresse), la page du compte de résultat le propose.
+(function correctionsDuLien() {
+  const h = String(location.hash || ""); if (h.indexOf("corrections=") < 0) return;
+  correctionsEnAttente = h;
+  try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+  setTimeout(() => { try { go("finances"); financeTab = "cdr"; render(); } catch (e) {} }, 0);
+})();
 function txDrawerHtml() {
   if (String(txOpen).indexOf("f:") === 0) {
     const f = banqueFactures().find((x) => x.fileId === txOpen.slice(2)); if (!f) return "";

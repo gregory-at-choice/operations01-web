@@ -25,6 +25,8 @@ let cdrCache = null;
 let cdrOuverts = {};          // lignes dépliées : "nature|clé" → true
 
 const CDR_ENC = "Encaissements de factures émises", CDR_CAPITAL = "Emprunts : capital remboursé", CDR_SANSCAT = "À catégoriser";
+// Parts d'une échéance de prêt lues sur le relevé : chacune dans sa catégorie.
+const CDR_INTERETS = "Intérêts bancaires", CDR_ASSURANCE = "Assurances";
 const cdrCents = (x) => Math.round((Number(x) || 0) * 100);
 const cdrArrondi = (x) => Math.round((Number(x) || 0) * 100) / 100;
 const cdrJour = (v) => String(v.startDate || "").slice(0, 10);
@@ -93,8 +95,9 @@ function cdrInternes(L) {
 
 // ---- Dépenses comptées deux fois ----
 // A : saisie à la main ou depuis sa facture, payée par le compte de la société, sans opération du relevé.
-// B : opération du relevé importée. Même TTC au centime, B de 3 jours avant à 7 jours après A ; ou jusqu'à 45 jours
-// après si même catégorie ou même fournisseur (un avis de loyer prélevé le mois suivant). Une saisie qui reprend les
+// B : opération du relevé importée. Même TTC au centime, B de 3 jours avant à 7 jours après A ; ou, si même catégorie
+// ou même fournisseur, jusqu'à 45 jours après (un avis de loyer prélevé le mois suivant) ou jusqu'à 20 jours avant
+// (une quittance émise après le prélèvement du mois). Une saisie qui reprend les
 // intérêts ou l'assurance d'une échéance de prêt du relevé (à 10 jours) fait aussi double emploi : l'échéance les compte.
 // Chaque écriture n'entre que dans une paire, la plus proche. « ed:A|opération » (Rapprochement) : pas un doublon.
 function cdrDoublons(L, internes) {
@@ -118,7 +121,7 @@ function cdrDoublons(L, internes) {
       }
       if (ttc(b) !== ttc(a)) return;
       const proche = dj >= -3 && dj <= 7;
-      const loin = dj > 7 && dj <= 45 && ((a.categoryName && a.categoryName === b.categoryName) || cdrMots((b.title || "") + " " + (b.bankDetail || "")).some((w) => motsA.has(w)));
+      const loin = ((dj > 7 && dj <= 45) || (dj < -3 && dj >= -20)) && ((a.categoryName && a.categoryName === b.categoryName) || cdrMots((b.title || "") + " " + (b.bankDetail || "")).some((w) => motsA.has(w)));
       if (proche || loin) paires.push({ a, b, dj, type: "releve", garder: a, ecarter: b, cle: b.id });
     });
   });
@@ -179,6 +182,14 @@ function cdrCalcul() {
     const k = cat || CDR_SANSCAT, d = ecarte[v.id] || null, p = cdrPret(v);
     if (p && p.capital > 0 && cdrCents(p.capital) <= cdrCents(invTTC(v))) {
       add(v, { cle: CDR_CAPITAL, nature: "bilan", montant: p.capital, note: "Capital remboursé : une dette qui diminue, pas une charge." });
+      // Capital, intérêts et assurance imprimés sur le relevé, dont la somme fait l'échéance au centime : les intérêts
+      // vont dans « Intérêts bancaires », l'assurance dans « Assurances ». Sinon, le reste demeure dans la catégorie de l'écriture.
+      const ci = p.interets != null ? cdrCents(p.interets) : null, ca = p.assurance != null ? cdrCents(p.assurance) : null;
+      if (ci != null && ca != null && cdrCents(p.capital) + ci + ca === cdrCents(invTTC(v))) {
+        if (ci) add(v, { cle: CDR_INTERETS, nature: "charge", montant: ci / 100, note: `Intérêts de l'échéance de prêt, lus sur le relevé ; le capital (${euros(p.capital)}) est hors résultat.`, exclu: d ? "doublon" : "", doublon: d });
+        if (ca) add(v, { cle: CDR_ASSURANCE, nature: "charge", montant: ca / 100, note: "Assurance de l'échéance de prêt, lue sur le relevé.", exclu: d ? "doublon" : "", doublon: d });
+        return;
+      }
       return add(v, { cle: k, nature: "charge", montant: cdrArrondi(montant - p.capital), note: `Intérêts et assurance de l'échéance ; le capital (${euros(p.capital)}) est hors résultat.`, exclu: d ? "doublon" : "", doublon: d });
     }
     add(v, { cle: k, nature: "charge", montant, exclu: d ? "doublon" : "", doublon: d });
@@ -314,7 +325,8 @@ function financeCDR() {
       <tr class="immo-total"><td colspan="2">Total</td><td class="num">${euros(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${euros(dotP)}</td><td class="num">${euros(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${euros(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>
       <div class="muted" style="font-size:12px;margin:6px 0 4px">Amortissement linéaire, au prorata du temps depuis la mise en service (mois de 30 jours). Ces achats ne sont pas dans les charges : seule leur dotation y entre, ligne « ${DOTATIONS} ».</div></div>` : "";
   const ttcN = cdrPostesDe("charge", y, m).filter((x) => !x.exclu && x.v.bankOpId && !(Number(x.v.vatRate) > 0) && !cdrPret(x.v)).length;
-  const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>`;
+  const corr = typeof correctionsEnAttente !== "undefined" && correctionsEnAttente ? `<div class="card cdr-verif"><div class="cdr-v" style="border-top:0;padding:0"><span class="cdr-v-ic">✎</span><div class="grow"><strong>Corrections de classement reçues par lien.</strong> Chacune s'affiche avant d'être appliquée. <button class="btn small" data-cdr-corr-lien>Les voir</button></div></div></div>` : "";
+  const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn ghost small" data-cdr-corrections>Corrections…</button><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>${corr}`;
   const res = cdrArrondi(totP - totC), resP = cdrArrondi(totPP - totCP);
   return `${bar}${y ? plChart(y) : ""}
     <div class="card" style="margin-top:12px"><div class="cdr-res"><strong class="cdr-nom">Résultat · ${esc(periodLabel(p))}</strong>${prev ? `<span class="muted cdr-prev">${euros(resP)}</span>` : ""}
@@ -427,6 +439,8 @@ function cdrMarquerPayee(bId) {
 function wireResultat(c) {
   const on = (sel, fn) => c.querySelectorAll(sel).forEach((b) => (b.onclick = (e) => { if (e) e.preventDefault(); fn(b); }));
   on("[data-cdr-reclasser]", (b) => cdrOuvrirReclasser(b.dataset.cdrReclasser));
+  on("[data-cdr-corrections]", () => ouvrirCorrectionsSaisie());
+  on("[data-cdr-corr-lien]", () => { const t = correctionsEnAttente; correctionsEnAttente = null; render(); correctionsLire(t); });
   on("[data-cdr-ligne]", (b) => { const id = b.dataset.cdrLigne; if (cdrOuverts[id]) delete cdrOuverts[id]; else cdrOuverts[id] = true; render(); });
   on("[data-cdr-pasdouble]", (b) => { rapDec()["ed:" + b.dataset.cdrPasdouble] = 1; save(); render(); toast("Les deux écritures sont comptées."); });
   on("[data-cdr-fusion]", (b) => {
