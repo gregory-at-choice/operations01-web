@@ -249,8 +249,9 @@ function cdrNoteHtml(p) {
 function cdrEcrHtml(p, opts) {
   const v = p.v, sens = opts && opts.sens;
   const mt = sens ? `<span class="cdr-mt">${v.direction === "recette" ? "+" : "−"}${euros(p.montant)}</span>` : `<span class="cdr-mt">${euros(p.montant)}</span>`;
+  const rc = !p.exclu && cdrTiersRegle(v) ? ` <button type="button" class="cdr-rc" data-cdr-reclasser="${v.id}">Reclasser</button>` : "";
   return `<div class="cdr-ecr${p.exclu ? " exclu" : ""}"><span class="cdr-date">${esc(fmtDate(cdrJour(v)))}</span>
-    <div class="cdr-lib">${cdrLien(v)} <span class="cdr-src">${esc(cdrSource(v))}</span>${cdrNoteHtml(p)}</div>${mt}</div>`;
+    <div class="cdr-lib">${cdrLien(v)} <span class="cdr-src">${esc(cdrSource(v))}</span>${rc}${cdrNoteHtml(p)}</div>${mt}</div>`;
 }
 function cdrDetailHtml(nature, cle, y, m) {
   if (cle === DOTATIONS) {
@@ -341,6 +342,79 @@ function reportCDR() {
     `<div class="rep-date">Montants HT, par date de facture · ${esc(periodLabel(cdrPeriod))}.${V.doublons.length ? ` ${V.doublons.length} dépense(s) comptée(s) deux fois écartée(s) : ${repNum(V.totDoublons)}.` : ""}</div>`;
 }
 
+// ---------------------------------------------------------------- reclasser un tiers
+// Toutes les opérations du relevé d'un même tiers, dans le même sens (paiements ou encaissements) : une catégorie,
+// un taux de TVA (le TTC reste exactement le montant du relevé) et, au choix, une règle pour les opérations à venir.
+function cdrTiersRegle(v) {
+  if (!v || !v.bankOpId) return null;
+  const op = banqueOps().find((o) => o.id === v.bankOpId); if (!op) return null;
+  const nom = bankCounterparty(op) || "", motif = nom.toUpperCase().trim();
+  if (motif.length < 3 || motifInutilisable(motif)) return null;
+  return { nom, motif, sens: sensOp(op) };
+}
+function cdrOpsDuTiers(t) {
+  return banqueOps().filter((o) => sensOp(o) === t.sens && !state.bankSkip[o.id] && bankHaystack(o).indexOf(t.motif) > -1)
+    .map((o) => ({ o, v: invoiceOfOp(o.id) })).sort((a, b) => String(b.o.date).localeCompare(String(a.o.date)));
+}
+const cdrRegleDu = (t) => state.bankRules.find((r) => String(r.motif).toUpperCase() === t.motif && (!r.sens || r.sens === t.sens)) || null;
+const cdrTaux = (x) => String(Math.round(Number(x) * 100) / 100).replace(".", ",") + " %";
+// Applique le choix : écritures existantes, puis la règle. Renvoie le nombre d'écritures reclassées.
+function cdrReclasser(t, cat, taux, regle) {
+  if (!cat) return 0;
+  ensureCategory(cat, t.sens === "credit" ? "produit" : "charge");
+  let n = 0;
+  cdrOpsDuTiers(t).forEach((x) => {
+    if (!x.v) return;
+    x.v.categoryName = cat;
+    if (taux != null) Object.assign(x.v, htAuTaux(Math.abs(x.o.montant), taux));
+    n++;
+  });
+  if (regle) {
+    let r = cdrRegleDu(t);
+    if (!r) { r = { id: uid(), motif: t.motif, noReceipt: false, createdAt: Date.now() }; state.bankRules.push(r); }
+    r.categoryName = cat; r.sens = t.sens;
+    if (taux != null) { if (taux > 0) r.vatRate = taux; else delete r.vatRate; }
+  }
+  return n;
+}
+function cdrOuvrirReclasser(id) {
+  const v = state.invoices.find((x) => x.id === id), t = cdrTiersRegle(v); if (!t) return;
+  const L = cdrOpsDuTiers(t), E = L.filter((x) => x.v), aVenir = L.length - E.length, regle = cdrRegleDu(t);
+  const quoi = t.sens === "credit" ? "encaissement" : "paiement", s = (n) => (n > 1 ? "s" : "");
+  const catDef = (regle && regle.categoryName) || v.categoryName || "";
+  const tauxDef = regle && Number(regle.vatRate) > 0 ? Number(regle.vatRate) : null;
+  const TAUX = [[0, "Aucune"], [5.5, "5,5 %"], [10, "10 %"], [20, "20 %"]];
+  const tvaOpts = `<option value="">Inchangée</option>${TAUX.map(([x, l]) => `<option value="${x}" ${tauxDef === x ? "selected" : ""}>${l}</option>`).join("")}`;
+  const ligne = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.o.date))}</span><span class="cdr-rc-cat">${x.v ? esc(x.v.categoryName || "À catégoriser") + (Number(x.v.vatRate) > 0 ? ` <span class="muted">· TVA ${esc(cdrTaux(x.v.vatRate))}</span>` : "") : '<span class="muted">pas encore importée</span>'}</span><span class="cdr-mt">${euros(Math.abs(x.o.montant))}</span></div>`;
+  showModal(`<div class="modal-head"><strong class="grow">Reclasser ${esc(t.nom)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Les ${E.length} ${quoi}${s(E.length)} de ${esc(t.nom)} sur vos relevés passent dans la catégorie choisie. Les montants restent ceux du relevé : la TVA en est seulement extraite.</div>
+    <label class="field"><span>Catégorie</span><select data-rc-cat>${categoryOptions(catDef)}<option value="__nouvelle">Nouvelle catégorie…</option></select></label>
+    <label class="field" data-rc-neuve hidden><span>Nom de la nouvelle catégorie</span><input data-rc-nom autocomplete="off"/></label>
+    <label class="field"><span>TVA récupérable</span><select data-rc-tva>${tvaOpts}</select></label>
+    <label class="cdr-rc-regle"><input type="checkbox" data-rc-regle checked/><span>Classer de même les prochains ${quoi}s de ${esc(t.nom)}${aVenir ? ` (dont ${aVenir} déjà sur un relevé, pas encore importé${s(aVenir)})` : ""}</span></label>
+    <details class="cdr-rc-ops"><summary>Voir les ${L.length} opération${s(L.length)}</summary><div class="cdr-rc-liste">${L.map(ligne).join("")}</div></details>
+    <div class="cdr-rc-res" data-rc-res></div>
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-rc-annuler>Annuler</button><button class="btn" data-rc-ok>Reclasser</button></div>`);
+  const $ = (sel) => document.querySelector(sel), cat = $("[data-rc-cat]"), nom = $("[data-rc-nom]"), tva = $("[data-rc-tva]"), ok = $("[data-rc-ok]");
+  const choix = () => { const neuve = cat.value === "__nouvelle", c = (neuve ? nom.value : cat.value).trim().replace(/\s+/g, " "); return { c, taux: tva.value === "" ? null : Number(tva.value) }; };
+  const maj = () => {
+    $("[data-rc-neuve]").hidden = cat.value !== "__nouvelle";
+    const { c, taux } = choix(); ok.disabled = !c;
+    const ttc = E.reduce((a, x) => a + Math.round(Math.abs(x.o.montant) * 100), 0);
+    const ht = taux == null ? E.reduce((a, x) => a + Math.round(x.v.amount * 100), 0) : E.reduce((a, x) => a + Math.round(htAuTaux(Math.abs(x.o.montant), taux).amount * 100), 0);
+    $("[data-rc-res]").textContent = c ? `${E.length} écriture${s(E.length)} en « ${c} » : ${euros(ttc / 100)} TTC, soit ${euros(ht / 100)} HT${ttc > ht ? ` et ${euros((ttc - ht) / 100)} de TVA récupérable` : ""}.` : "Choisissez une catégorie.";
+  };
+  cat.onchange = () => { maj(); if (cat.value === "__nouvelle") nom.focus(); };
+  nom.oninput = maj; tva.onchange = maj; maj();
+  document.querySelectorAll("[data-modal-close], [data-rc-annuler]").forEach((b) => (b.onclick = closeModal));
+  ok.onclick = () => {
+    const { c, taux } = choix(); if (!c) return;
+    const n = cdrReclasser(t, c, taux, $("[data-rc-regle]").checked);
+    closeModal(); save(); render();
+    toast(`${n} écriture${s(n)} de ${t.nom} en « ${c} »${taux != null ? `, TVA ${taux ? cdrTaux(taux) : "aucune"}` : ""}.`);
+  };
+}
+
 // ---------------------------------------------------------------- actions
 // Facture émise réglée par cet encaissement : elle passe payée et reprend l'opération ; l'écriture créée par le virement disparaît.
 function cdrMarquerPayee(bId) {
@@ -352,6 +426,7 @@ function cdrMarquerPayee(bId) {
 }
 function wireResultat(c) {
   const on = (sel, fn) => c.querySelectorAll(sel).forEach((b) => (b.onclick = (e) => { if (e) e.preventDefault(); fn(b); }));
+  on("[data-cdr-reclasser]", (b) => cdrOuvrirReclasser(b.dataset.cdrReclasser));
   on("[data-cdr-ligne]", (b) => { const id = b.dataset.cdrLigne; if (cdrOuverts[id]) delete cdrOuverts[id]; else cdrOuverts[id] = true; render(); });
   on("[data-cdr-pasdouble]", (b) => { rapDec()["ed:" + b.dataset.cdrPasdouble] = 1; save(); render(); toast("Les deux écritures sont comptées."); });
   on("[data-cdr-fusion]", (b) => {

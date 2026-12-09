@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v177";
+const APP_VERSION = "v178";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5778,7 +5778,7 @@ const banqueReleves = () => (banqueStore && banqueStore.releves) || [];
 const banqueFactures = () => (banqueStore && banqueStore.factures) || [];
 const banqueOps = () => banqueReleves().reduce((acc, r) => acc.concat((r.ops || []).map((o) => Object.assign({ _compte: r.compte, _titulaire: r.titulaire }, o))), []);
 const bankHaystack = (op) => ((op.nature || "") + " " + (op.detail || "")).toUpperCase();
-// Contrepartie : « DE: ENGIE ID: … » → ENGIE ; « POUR: SAS MAJ AND CO REF: … » → SAS MAJ AND CO.
+// Contrepartie : « DE: ENGIE ID: … » → ENGIE ; « POUR: SAS DUPONT ET CIE REF: … » → SAS DUPONT ET CIE.
 function bankCounterparty(op) {
   const d = " " + (op.detail || "") + " ";
   const m = /(?:POUR CPTE DE:|DE:|POUR:)\s*(.+?)\s+(?:ID:|REF:|REF |DATE:|MOTIF:|REMISE|CHEZ:|MANDAT|\d{2} \d{2} SG)/.exec(d) || /(?:POUR CPTE DE:|DE:|POUR:)\s*([^:]{2,40})$/.exec(d.trim());
@@ -5835,7 +5835,7 @@ function bankRuleFor(op) {
   const hay = bankHaystack(op);
   const sens = op.montant >= 0 ? "credit" : "debit";
   const own = [...state.bankRules].filter((r) => r.motif && (!r.sens || r.sens === sens) && !MOTIF_GENERIQUE.test(String(r.motif).toUpperCase().trim())).sort((a, b) => b.motif.length - a.motif.length).find((r) => hay.indexOf(String(r.motif).toUpperCase()) > -1);
-  if (own) return { categoryName: own.categoryName || "", noReceipt: !!own.noReceipt, source: "règle" };
+  if (own) return { categoryName: own.categoryName || "", noReceipt: !!own.noReceipt, source: "règle", vatRate: Number(own.vatRate) > 0 ? Number(own.vatRate) : 0 };
   if (bankInternalFor(op)) return { categoryName: CAT_INTERNE, noReceipt: true, source: "interne", nature: "bilan" };
   if (bankAssociateFor(op)) return { categoryName: CAT_REMBOURSEMENT, noReceipt: true, source: "associé", nature: "bilan" };
   const d = DEFAULT_BANK_RULES.find((x) => x.re.test(hay));
@@ -5856,11 +5856,11 @@ function bankCompanyFor(compte, titulaire) {
 const invoiceOfOp = (opId) => state.invoices.find((v) => v.bankOpId === opId);
 // ---- Factures clients (émises par CHOICE, lues par le script dans les dossiers FACTURATION…) ----
 // Le script les lit à part (numéro, client, HT, TVA, TTC, échéance). L'app les importe en produits
-// (montant HT), rattache le virement reçu qui cite le numéro (« FACTURE FA CHOICE-25242 »,
-// « 25231 CHOICE ICARUS »…) et fusionne l'écriture que ce virement avait créée.
+// (montant HT), rattache le virement reçu qui cite le numéro (« FACTURE FA SOCIETE-12345 »,
+// « 12345 SOCIETE CLIENT »…) et fusionne l'écriture que ce virement avait créée.
 const banqueFacturesClients = () => banqueFactures().filter((f) => f.client && f.client.numero);
 const invoiceNumberOf = (v) => { const m = /\b(\d{5})\b/.exec(String(v.reference || "")) || /\b(\d{5})\b/.exec(String(v.title || "")); return m ? m[1] : null; };
-// Le numéro figure dans la référence ou l'intitulé (« 25236 - Synthenova… »), jamais dans le libellé d'un virement importé.
+// Le numéro figure dans la référence ou l'intitulé (« 12345 - Client… »), jamais dans le libellé d'un virement importé.
 const clientInvoiceByNumber = (num) => state.invoices.find((v) => v.direction === "recette" && invoiceNumberOf(v) === num);
 function knownClientNumbers() {
   return new Set(banqueFacturesClients().map((f) => f.client.numero).concat(state.invoices.filter((v) => v.direction === "recette" && !v.bankOpId).map(invoiceNumberOf).filter(Boolean)));
@@ -5884,7 +5884,7 @@ function clientFacturesPending() {
     .sort((a, b) => (b.client.date || b.date || "").localeCompare(a.client.date || a.date || ""));
 }
 // Le virement qui encaisse une facture client : il cite son numéro ; à défaut, même montant TTC au
-// centime et nom du client dans le libellé (« CIAMPACK » pour CIAM), reçu après la date de facture.
+// centime et nom du client dans le libellé (« DUPONTPACK » pour DUPONT), reçu après la date de facture.
 const clientNameMatches = (client, who) => { const a = normName(client).split(" ")[0], b = normName(who).split(" ")[0]; return !!(a && b && a.length >= 3 && b.length >= 3 && (a.indexOf(b) === 0 || b.indexOf(a) === 0)); };
 const opFreeForClient = (o) => { const ex = invoiceOfOp(o.id); return !ex || !invoiceNumberOf(ex); };
 function clientPaymentOp(c) {
@@ -5968,10 +5968,10 @@ function importAlerte(a) {
   if (!cid) return null;
   const acc = companyAccounts(cid)[0];
   const op = { nature: a.sens === "credit" ? "VIR RECU" : /carte|paiement/i.test(a.sujet + " " + a.texte) ? "CARTE" : "PRELEVEMENT", detail: a.libelle, tiers: a.libelle, montant: alertSigned(a), _compte: compte, _titulaire: "" };
-  const rule = bankRuleFor(op);
+  const rule = bankRuleFor(op), mt = htAuTaux(Math.abs(op.montant), rule.vatRate);
   if (rule.categoryName) ensureCategory(rule.categoryName, rule.nature || (op.montant >= 0 ? "produit" : "charge"));
   const v = { id: uid(), title: bankOpLabel(op), reference: "", direction: op.montant >= 0 ? "recette" : "depense", status: "payee",
-    amount: Math.abs(op.montant), vatRate: 0, startDate: a.date, hasDueDate: false, dueDate: "", paymentDate: a.date,
+    amount: mt.amount, vatRate: mt.vatRate, startDate: a.date, hasDueDate: false, dueDate: "", paymentDate: a.date,
     companyId: cid, contactId: null, categoryName: rule.categoryName, payMode: "compte", accountId: acc ? acc.id : null, associateId: null,
     receiptUrl: "", noReceipt: !!rule.noReceipt, bankAlertId: a.mail, bankCompte: compte, bankDetail: String(a.libelle || "").slice(0, 200), provisoire: true };
   state.invoices.push(v);
@@ -5981,7 +5981,7 @@ function importAlertes(list) { let n = 0; list.forEach((a) => { if (importAlerte
 // Écriture provisoire correspondant à une opération de relevé qui arrive : même montant, date proche.
 function provisionalFor(op, compte) {
   return state.invoices.find((v) => v.provisoire && !v.bankOpId && (!v.bankCompte || !compte || v.bankCompte === compte)
-    && Math.abs(v.amount - Math.abs(op.montant)) < 0.005 && (v.direction === "recette") === (op.montant >= 0) && daysBetween(v.paymentDate || v.startDate, op.date) <= ALERTE_JOURS) || null;
+    && Math.abs(invTTC(v) - Math.abs(op.montant)) < 0.005 && (v.direction === "recette") === (op.montant >= 0) && daysBetween(v.paymentDate || v.startDate, op.date) <= ALERTE_JOURS) || null;
 }
 // Importe les opérations nouvelles d'un relevé (ni déjà importées, ni ignorées) en écritures payées.
 function importReleve(r) {
@@ -6013,10 +6013,10 @@ function importReleve(r) {
       prov.title = bankOpLabel(full); prov.bankDetail = (op.detail || "").slice(0, 200);
       added++; return;
     }
-    const rule = bankRuleFor(full);
+    const rule = bankRuleFor(full), mt = htAuTaux(Math.abs(op.montant), rule.vatRate);   // la règle peut porter un taux de TVA
     if (rule.categoryName) ensureCategory(rule.categoryName, rule.nature || (op.montant >= 0 ? "produit" : "charge"));
     state.invoices.push({ id: uid(), title: bankOpLabel(full), reference: "", direction: op.montant >= 0 ? "recette" : "depense", status: "payee",
-      amount: Math.abs(op.montant), vatRate: 0, startDate: op.date, hasDueDate: false, dueDate: "", paymentDate: op.date,
+      amount: mt.amount, vatRate: mt.vatRate, startDate: op.date, hasDueDate: false, dueDate: "", paymentDate: op.date,
       companyId: cid, contactId: null, categoryName: rule.categoryName, payMode: "compte", accountId: acc ? acc.id : null, associateId: null,
       receiptUrl: "", noReceipt: !!rule.noReceipt, bankOpId: op.id, bankCompte: r.compte, bankDetail: (op.detail || "").slice(0, 200) });
     added++;
@@ -6234,7 +6234,7 @@ function reconcileBankOrphans() {
     const d = v.paymentDate || v.startDate;
     const rel = byCompte[v.bankCompte].find((r) => r.du && r.au && d >= r.du && d <= r.au);
     if (!rel) return;   // relevé de cette période pas (encore) lu : on ne touche à rien
-    const op = (rel.ops || []).find((o) => !linked.has(o.id) && o.date === d && Math.abs(Math.abs(o.montant) - v.amount) < 0.005);
+    const op = (rel.ops || []).find((o) => !linked.has(o.id) && o.date === d && Math.abs(Math.abs(o.montant) - invTTC(v)) < 0.005);
     if (op) {
       const full = Object.assign({ _compte: rel.compte, _titulaire: rel.titulaire }, op);
       v.bankOpId = op.id; v.title = bankOpLabel(full); v.bankDetail = (op.detail || "").slice(0, 200); linked.add(op.id); relinked++;
@@ -6396,7 +6396,7 @@ function financeBanque() {
   // Factures sans paiement repéré
   const spHtml = sansPaiement.length ? `<div class="section-h">${icon("euro")} Factures du Drive sans paiement repéré</div><div class="card" style="padding:6px 12px">` + sansPaiement.slice(0, 20).map((f) => `<div class="inline" style="padding:6px 0;gap:10px;flex-wrap:wrap"><span class="grow"><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.fournisseur || f.nom)}</a> <span class="muted" style="font-size:12px">· ${esc(f.dossier || "")} · ${f.date ? fmtDate(f.date) : "date ?"}</span></span><strong>${f.devise && f.devise !== "EUR" ? f.montant + " " + f.devise : euros(f.montant)}</strong><button class="btn ghost small" data-bank-facture-inv="${esc(f.fileId)}" title="Créer une écriture « à payer » avec ce justificatif">+ Écriture</button></div>`).join("") + (sansPaiement.length > 20 ? `<div class="muted" style="font-size:12px;padding:6px 0">… et ${sansPaiement.length - 20} autre(s)</div>` : "") + `</div>` : "";
   // Règles
-  const rulesHtml = `<details style="margin-top:14px"><summary class="muted" style="cursor:pointer;font-size:13px">Règles de catégorisation (${state.bankRules.length})</summary><div class="card" style="margin-top:8px;padding:6px 12px">${state.bankRules.length ? state.bankRules.map((ru) => `<div class="inline" style="padding:4px 0;gap:8px"><span class="grow"><code>${esc(ru.motif)}</code> → ${esc(ru.categoryName || "—")}${ru.noReceipt ? ' <span class="muted" style="font-size:12px">(sans justificatif)</span>' : ""}</span><button class="btn ghost small" data-bank-rule-del="${ru.id}">✕</button></div>`).join("") : '<div class="muted" style="font-size:13px">Aucune règle personnelle. Choisis une catégorie sur une opération importée : la règle se crée toute seule.</div>'}<div class="muted" style="font-size:12px;margin-top:6px">Règles automatiques : emprunts, frais bancaires, URSSAF, TVA, impôts, retraite, assurances, télécom, énergie, déplacements, virements entre tes sociétés.</div></div></details>`;
+  const rulesHtml = `<details style="margin-top:14px"><summary class="muted" style="cursor:pointer;font-size:13px">Règles de catégorisation (${state.bankRules.length})</summary><div class="card" style="margin-top:8px;padding:6px 12px">${state.bankRules.length ? state.bankRules.map((ru) => `<div class="inline" style="padding:4px 0;gap:8px"><span class="grow"><code>${esc(ru.motif)}</code> → ${esc(ru.categoryName || "—")}${Number(ru.vatRate) > 0 ? ` <span class="muted" style="font-size:12px">· TVA ${esc(String(Math.round(Number(ru.vatRate) * 100) / 100).replace(".", ","))} %</span>` : ""}${ru.sens ? ` <span class="muted" style="font-size:12px">· ${ru.sens === "credit" ? "encaissements" : "paiements"}</span>` : ""}${ru.noReceipt ? ' <span class="muted" style="font-size:12px">(sans justificatif)</span>' : ""}</span><button class="btn ghost small" data-bank-rule-del="${ru.id}">✕</button></div>`).join("") : '<div class="muted" style="font-size:13px">Aucune règle personnelle. Choisis une catégorie sur une opération importée : la règle se crée toute seule.</div>'}<div class="muted" style="font-size:12px;margin-top:6px">Règles automatiques : emprunts, frais bancaires, URSSAF, TVA, impôts, retraite, assurances, télécom, énergie, déplacements, virements entre tes sociétés.</div></div></details>`;
   const manual = `<details style="margin-top:14px"><summary class="muted" style="cursor:pointer;font-size:13px">Import manuel d'un fichier CSV ou OFX</summary><div style="margin-top:8px">${financeImport()}</div></details>`;
   return head + comptesHtml + alertsHtml + alertesHtml + clientsHtml + justifBlock(sansJustif) + relevesBlock + spHtml + rulesHtml + manual;
 }
@@ -6621,6 +6621,13 @@ const numFr = (s) => { const n = parseFloat(String(s == null ? "" : s).replace(/
 function htEtTaux(ttc, tva) {
   const T = Math.round((ttc || 0) * 100), V = Math.max(0, Math.min(Math.round((tva || 0) * 100), T - 1)), H = T - V;
   return { amount: H / 100, vatRate: V > 0 && H > 0 ? Math.round((V / H) * 1e12) / 1e10 : 0 };
+}
+// Même chose à partir d'un taux (20 %…) : la TVA est arrondie au centime, le TTC reste exactement le montant payé.
+function htAuTaux(ttc, taux) {
+  const T = Math.round((ttc || 0) * 100), t = Number(taux) || 0;
+  if (!(t > 0)) return { amount: T / 100, vatRate: 0 };
+  const H = Math.round(T / (1 + t / 100));
+  return htEtTaux(T / 100, (T - H) / 100);
 }
 // Catégorie la plus fréquente parmi les écritures déjà justifiées par une pièce du même émetteur.
 function txCategorieDe(emetteur) {

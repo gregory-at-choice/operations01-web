@@ -322,6 +322,16 @@ Le calcul est dans `resultat.js` (`cdrCalcul()`, mis en cache tant que les écri
 
 Les opérations du relevé sans taux de TVA comptent pour leur montant TTC ; l'écran en donne le nombre.
 
+### Reclasser les opérations d'un tiers (v178)
+
+Dans le détail d'une ligne, chaque écriture venue d'un relevé porte un lien **« Reclasser »** (sauf quand la contrepartie n'est pas un nom utilisable : identifiant, mot générique, la société elle-même). Il ouvre une fenêtre pour **toutes les opérations de ce tiers dans le même sens** (ses paiements, ou ses encaissements) : catégorie (existante ou nouvelle), **TVA récupérable** (inchangée, aucune, 5,5 %, 10 %, 20 %) et, cochée d'office, une **règle** pour les opérations à venir. Le résumé donne le nombre d'écritures, le TTC, le HT et la TVA avant de valider ; la liste des opérations (y compris celles déjà sur un relevé mais pas encore importées) se déplie.
+
+- Le montant TTC de chaque écriture reste exactement celui du relevé : la TVA en est extraite au centime (`htAuTaux`), le HT et le taux suivent.
+- La règle porte désormais un taux de TVA : les opérations importées ensuite (relevé ou alerte bancaire) arrivent avec la catégorie et le HT. La liste des règles (Finances → Banque) affiche le taux et le sens.
+- Une écriture provisoire (alerte) et une écriture à rattacher de nouveau à son opération se reconnaissent à leur TTC, plus à leur montant HT.
+
+Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
+
 ## Stockage sur l'appareil : IndexedDB (v176)
 
 Jusqu'à la v175, l'app rangeait dans `localStorage` deux copies complètes des données : l'état, et la « base » de synchronisation (ce qui est sur le Drive, pour la fusion à trois voies). Safari limite `localStorage` à 5 Mo par site et compte deux octets par caractère dès qu'un texte contient un « € » ou un « → » : les deux copies (≈ 2,4 Mo chacune) ne tenaient plus ensemble, d'où « The quota has been exceeded » sur iPhone. Plus grave, l'état pouvait ne plus s'enregistrer alors que la base, elle, l'était : au démarrage suivant, une copie locale ancienne était comparée à une base plus récente, et ses anciennes versions passaient pour des modifications (et ses fiches absentes pour des suppressions).
