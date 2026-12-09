@@ -310,6 +310,18 @@ Un achat documenté par plusieurs fichiers (facture et reçu de carte) est compt
 
 **Budget.** Le suivi des charges ne compte plus les recettes sans catégorie dans la ligne « À catégoriser » : le total du budget des charges est de nouveau celui du compte de résultat.
 
+## Compte de résultat : détail par catégorie et doublons (v177)
+
+Le calcul est dans `resultat.js` (`cdrCalcul()`, mis en cache tant que les écritures, les décisions et les relevés ne changent pas). Chaque écriture de la période devient un ou plusieurs **postes** : produit, charge, hors résultat, ou « en attente ». Les totaux de l'écran, du tableau de bord, du budget, du graphique et de l'export PDF viennent tous de ces postes.
+
+- **Détail par catégorie** : chaque ligne des produits, des charges et du hors-résultat s'ouvre d'un geste et liste ses écritures (date, intitulé, origine : relevé Crédit Mutuel ou Société Générale, payée par l'associé, facture, saisie à la main). Un intitulé ouvre la fiche. La somme des écritures comptées est exactement le total de la ligne.
+- **Doublons** : une dépense saisie à la main (ou une facture payée par la société) et l'opération du relevé qui la règle ne comptent qu'une fois. Deux écritures sont tenues pour la même dépense si leur montant TTC est identique au centime et si l'opération suit la saisie de −3 à +7 jours, ou de 8 à 45 jours quand elles partagent la catégorie ou un mot du fournisseur ; chaque opération ne sert qu'une fois, la plus proche d'abord. Une saisie d'intérêts ou d'assurance d'emprunt déjà comprise dans une échéance du relevé (même prêt, même montant, ±10 jours) est aussi écartée. Les doublons restent visibles, barrés, dans leur catégorie, avec « Garder une seule écriture » (la saisie reprend l'opération du relevé, l'écriture importée disparaît), « Supprimer cette saisie » (échéance de prêt) ou « Ce n'est pas un doublon » (décision gardée, les deux comptent).
+- **Encaissements** : un virement reçu qui règle une facture émise déjà comptée (numéro cité, ou même montant TTC, date postérieure et même client) passe en hors résultat, ligne « Encaissements de factures émises » ; la facture peut être marquée payée d'un geste. Un encaissement sans facture émise n'est **pas** compté dans les produits : il est listé sous les produits (« Encaissements sans facture émise ») jusqu'à ce que la facture soit ajoutée. Un remboursement de fournisseur vient en déduction de sa catégorie de charges.
+- **Hors résultat** : virements entre les comptes de la société (même montant, cinq jours au plus, l'un des deux libellés au nom de la société), TVA reversée, capital des emprunts (seuls les intérêts et l'assurance de l'échéance sont des charges), achats immobilisés. La catégorie « TVA » est hors résultat dans tous les calculs (`catNature`) ; sa nature enregistrée est corrigée au démarrage par un enregistrement silencieux, qui ne date pas la copie locale : une copie ancienne ne peut pas l'emporter sur le Drive pour autant.
+- **Règles de classement du relevé** : une règle apprise ne vaut plus que pour le même sens (débit ou crédit) ; un motif générique (« VIR », « PRLV », « CB », un nombre, le nom de la société) ne fait plus de règle. Un virement reçu au montant d'une facture émise encore impayée, du même client, la marque payée dès l'import du relevé.
+
+Les opérations du relevé sans taux de TVA comptent pour leur montant TTC ; l'écran en donne le nombre.
+
 ## Stockage sur l'appareil : IndexedDB (v176)
 
 Jusqu'à la v175, l'app rangeait dans `localStorage` deux copies complètes des données : l'état, et la « base » de synchronisation (ce qui est sur le Drive, pour la fusion à trois voies). Safari limite `localStorage` à 5 Mo par site et compte deux octets par caractère dès qu'un texte contient un « € » ou un « → » : les deux copies (≈ 2,4 Mo chacune) ne tenaient plus ensemble, d'où « The quota has been exceeded » sur iPhone. Plus grave, l'état pouvait ne plus s'enregistrer alors que la base, elle, l'était : au démarrage suivant, une copie locale ancienne était comparée à une base plus récente, et ses anciennes versions passaient pour des modifications (et ses fiches absentes pour des suppressions).
@@ -424,7 +436,7 @@ reçoivent une lecture dédiée : numéro, client, date, échéance, HT, TVA, TT
 (montant HT, TVA, échéance, catégorie = client). Le virement reçu qui cite le numéro de facture, ou
 à défaut du même montant TTC au centime et au nom du client, devient son encaissement : la facture
 passe « payée » et l'écriture que ce virement avait créée est fusionnée. Une facture saisie à la main
-dont l'intitulé porte le numéro (« 25236 - Synthenova… ») est complétée, pas dupliquée.
+dont l'intitulé porte le numéro (« 12345 - Client… ») est complétée, pas dupliquée.
 
 **Exports CSV / OFX (opérations de la semaine).** Le dossier Drive « Exports banque »
 (`DOSSIER_EXPORTS_ID`) contient un sous-dossier par banque (« SocieteGenerale », « CreditMutuel »)

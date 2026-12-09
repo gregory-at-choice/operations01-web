@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v176";
+const APP_VERSION = "v177";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -411,7 +411,11 @@ function amortPlan(v) {
   return out;
 }
 // Nature d'une écriture : celle de sa catégorie. Un achat immobilisé est hors résultat (seules ses dotations y entrent).
-function invNature(v) { if (invImmo(v)) return "bilan"; const cat = state.categories.find((c) => c.name === v.categoryName); return cat ? cat.nature : (v.direction === "recette" ? "produit" : "charge"); }
+// Une catégorie sans nom n'en est pas une : l'écriture est « à catégoriser ». Le compte de résultat (resultat.js) affine.
+// Nature d'une catégorie. La TVA reversée à l'État (ou remboursée par lui) est toujours hors résultat, quelle que
+// soit la nature enregistrée sur une copie ancienne.
+function catNature(c) { return c && normName(c.name) === "TVA" ? "bilan" : (c && c.nature) || "charge"; }
+function invNature(v) { if (invImmo(v)) return "bilan"; const cat = v.categoryName ? state.categories.find((c) => c.name === v.categoryName) : null; return cat ? catNature(cat) : (v.direction === "recette" ? "produit" : "charge"); }
 function invCashDate(v) {
   if (v.status === "payee" && v.paymentDate) return parseDate(v.paymentDate);
   if (v.hasDueDate && v.dueDate) return parseDate(v.dueDate);
@@ -5191,24 +5195,7 @@ function fiscalYears() {
   state.invoices.filter(invImmo).forEach((v) => { const s = amortStart(v); for (let y = +s.slice(0, 4); s && y <= fin && amortCents(v, y - 1, 12) < Math.round((v.amount || 0) * 100); y++) ys.add(String(y)); });
   return [...ys].sort().reverse().map(Number);
 }
-// Lignes du compte de résultat d'une période, par catégorie. Un achat immobilisé n'est pas une charge : il figure
-// hors résultat, et les charges reçoivent la ligne « Dotations aux amortissements » de la période.
-function cdrLinesIn(nature, y, m) {
-  const map = {};
-  state.invoices.filter((v) => invNature(v) === nature && inYearMonth(invDay(v), y, m)).forEach((v) => { const k = invImmo(v) ? IMMOS : v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
-  if (nature === "charge") { const d = dotations(y, m); if (d) map[DOTATIONS] = (map[DOTATIONS] || 0) + d; }
-  return Object.entries(map).filter(([, val]) => val !== 0).sort((a, b) => b[1] - a[1]);
-}
-const sumLines = (arr) => arr.reduce((t, l) => t + l[1], 0);
-function monthlyPL(y) {
-  const out = [];
-  for (let m = 1; m <= 12; m++) {
-    let p = 0, c = y ? dotations(y, m) : 0;
-    state.invoices.forEach((v) => { if (!inYearMonth(invDay(v), y, m)) return; const n = invNature(v); if (n === "produit") p += v.amount || 0; else if (n === "charge") c += v.amount || 0; });
-    out.push({ m, produits: p, charges: c });
-  }
-  return out;
-}
+// Lignes du compte de résultat (cdrLinesIn, sumLines, monthlyPL) : resultat.js, qui classe chaque écriture.
 // Immobilisations en service à la fin de la période : base, dotation de la période, cumul et valeur nette à sa clôture.
 function immobilisations(y, m) {
   const fy = y || amortHorizon(), fm = y && m ? m : 12, fin = `${fy}-${String(fm).padStart(2, "0")}-31`;
@@ -5240,35 +5227,7 @@ function plChart(y) {
   const legend = `<div class="pl-legend"><span><i style="background:${PL_COLORS.produits}"></i>Produits</span><span><i style="background:${PL_COLORS.charges}"></i>Charges</span><span class="muted">HT, par mois de facture · survole une barre pour le montant</span></div>`;
   return `<div class="pl-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Produits et charges par mois">${ticks}${bars}</svg>${legend}</div>`;
 }
-// ---- Compte de résultat par période, avec comparaison à la même période de l'exercice précédent ----
-function financeCDR() {
-  const p = cdrPeriod, y = p.year, m = p.month, prev = y ? y - 1 : 0;
-  const produits = cdrLinesIn("produit", y, m), charges = cdrLinesIn("charge", y, m), bilan = cdrLinesIn("bilan", y, m);
-  const totP = sumLines(produits), totC = sumLines(charges);
-  const prevMap = (nature) => { const o = {}; if (prev) cdrLinesIn(nature, prev, m).forEach((l) => o[l[0]] = l[1]); return o; };
-  const pP = prevMap("produit"), pC = prevMap("charge");
-  const totPP = Object.values(pP).reduce((t, v) => t + v, 0), totCP = Object.values(pC).reduce((t, v) => t + v, 0);
-  const delta = (a, b) => b ? `<span class="muted" style="font-size:12px;white-space:nowrap">${a - b >= 0 ? "+" : "−"}${Math.round(Math.abs(a - b) / b * 100)} %</span>` : "";
-  const line = (l, prevVal) => `<div class="inline" style="padding:4px 0;gap:10px"><span class="grow">${esc(l[0])}</span>${prev ? `<span class="muted" style="font-size:12px;min-width:90px;text-align:right">${prevVal != null ? euros(prevVal) : "—"}</span>` : ""}<span style="min-width:100px;text-align:right">${euros(l[1])}</span>${prev ? delta(l[1], prevVal) : ""}</div>`;
-  const head = (title) => `<div class="inline" style="padding:2px 0 6px;gap:10px;border-bottom:1px solid var(--line);font-size:12px" class="muted"><span class="grow muted">${title}</span>${prev ? `<span class="muted" style="min-width:90px;text-align:right">${m ? MOIS_COURT[m - 1] + " " : ""}${prev}</span>` : ""}<span class="muted" style="min-width:100px;text-align:right">${m ? MOIS_COURT[m - 1] + " " : ""}${y || "Tout"}</span>${prev ? `<span style="min-width:44px"></span>` : ""}</div>`;
-  const block = (title, arr, tot, prevTot, prevVals, color) => `<div class="section-h">${title}</div><div class="card">${head("Catégorie")}
-    ${arr.length ? arr.map((l) => line(l, prevVals[l[0]])).join("") : '<div class="muted" style="padding:6px 0">—</div>'}
-    <div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px;gap:10px"><strong class="grow">Total ${title.toLowerCase()}</strong>${prev ? `<span class="muted" style="min-width:90px;text-align:right">${euros(prevTot)}</span>` : ""}<strong style="color:${color};min-width:100px;text-align:right">${euros(tot)}</strong>${prev ? delta(tot, prevTot) : ""}</div></div>`;
-  const bilanHtml = bilan.length ? `<div class="section-h">Hors résultat <span class="muted">(mouvements de bilan, non comptés)</span></div><div class="card">${bilan.map((l) => `<div class="inline" style="padding:4px 0"><span class="grow">${esc(l[0])}</span><span class="muted">${euros(l[1])}</span></div>`).join("")}</div>` : "";
-  // Immobilisations : ce qui a quitté les charges, et ce que la période en reprend (les dotations).
-  const immos = immobilisations(y, m), dotP = immos.reduce((t, x) => t + Math.round(x.dotation * 100), 0) / 100;
-  const immoHtml = immos.length ? `<div class="section-h">Immobilisations et amortissements <span class="muted">(${immos.length})</span></div><div class="card" style="padding:6px 12px;overflow-x:auto"><table class="immo-table"><thead><tr><th>Bien</th><th>Mise en service</th><th class="num">Base HT</th><th class="num">Durée</th><th class="num">Dotation ${y ? (m ? MOIS_COURT[m - 1] + " " : "") + y : "cumulée"}</th><th class="num">Amorti</th><th class="num">Valeur nette</th></tr></thead><tbody>
-      ${immos.map((x) => `<tr><td><a href="#" data-open-invoice="${x.v.id}">${esc(x.v.title || "Immobilisation")}</a></td><td>${esc(fmtDate(x.start))}</td><td class="num">${euros(x.base)}</td><td class="num">${esc(String(Number(x.v.amort.years)).replace(".", ","))} an${Number(x.v.amort.years) > 1 ? "s" : ""}</td><td class="num">${euros(x.dotation)}</td><td class="num">${euros(x.cumul)}</td><td class="num"><strong>${euros(x.net)}</strong></td></tr>`).join("")}
-      <tr class="immo-total"><td colspan="2">Total</td><td class="num">${euros(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${euros(dotP)}</td><td class="num">${euros(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${euros(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>
-      <div class="muted" style="font-size:12px;margin:6px 0 4px">Amortissement linéaire, au prorata du temps depuis la mise en service (mois de 30 jours). Ces achats ne sont pas dans les charges : seule leur dotation y entre, ligne « ${DOTATIONS} ».</div></div>` : "";
-  const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>`;
-  const res = totP - totC, resP = totPP - totCP;
-  return `${bar}${y ? plChart(y) : ""}
-    <div class="card" style="margin-top:12px"><div class="inline" style="gap:10px"><strong class="grow">Résultat · ${esc(periodLabel(p))}</strong>${prev ? `<span class="muted" style="min-width:90px;text-align:right">${euros(resP)}</span>` : ""}
-      <strong style="color:${res >= 0 ? "var(--positive)" : "#d23c3c"};font-size:19px;min-width:100px;text-align:right">${euros(res)}</strong>${prev ? delta(res, resP) : ""}</div>
-      <div class="muted" style="font-size:13px;margin-top:4px">Montants HT, par date de facture. ${prev ? `Colonne de gauche : même période de ${prev}.` : ""} Les mouvements hors résultat (virements entre tes sociétés, remboursements de créances${immos.length ? ", achats immobilisés" : ""}) n'entrent ni dans les produits ni dans les charges.</div></div>
-    ${block("Produits", produits, totP, totPP, pP, "var(--finance)")}${block("Charges", charges, totC, totCP, pC, "var(--alert)")}${bilanHtml}${immoHtml}`;
-}
+// ---- Compte de résultat (financeCDR, reportCDR) : resultat.js ----
 // ---- TVA : collectée, déductible, à décaisser, par mois ou trimestre, régime des encaissements ou des débits ----
 let tvaPeriod = { year: thisYear(), mode: "trimestre", index: Math.floor(new Date().getMonth() / 3) + 1, regime: "encaissements" };
 function tvaRange(p) {
@@ -5286,7 +5245,9 @@ function tvaCompute(p) {
   state.invoices.forEach((v) => {
     // Un achat immobilisé est hors résultat, mais sa TVA reste déductible (CA3, ligne 19).
     const immo = invImmo(v);
-    if (invNature(v) === "bilan" && !immo) return;
+    // Hors résultat (virement interne, encaissement d'une facture déjà comptée, encaissement à qualifier…) : rien à déclarer.
+    const nat = cdrNatureEcr(v);
+    if ((nat === "bilan" || nat === "attente") && !immo) return;
     const rate = Number(v.vatRate) || 0, base = v.amount || 0, tva = Math.round(base * rate) / 100;
     if (v.direction === "recette") {
       const ok = enc ? (v.status === "payee" && inR(invPayDay(v))) : ((v.status === "emise" || v.status === "payee") && inR(invDay(v)));
@@ -5412,13 +5373,11 @@ function setBudget(cat, y, monthly) {
   b.monthly = Number(monthly) || 0; b.updatedAt = Date.now();
   save();
 }
-// Réel d'une catégorie : ses écritures de résultat (un achat immobilisé n'en est pas), et les dotations pour la ligne des amortissements.
-// `nature` : ne compter que les écritures de cette nature (sans catégorie, une recette n'est pas une charge « à catégoriser »).
-function realOf(cat, y, m, nature) { return state.invoices.filter((v) => (v.categoryName || "À catégoriser") === cat && inYearMonth(invDay(v), y, m) && (nature ? invNature(v) === nature : invNature(v) !== "bilan")).reduce((t, v) => t + (v.amount || 0), 0) + (cat === DOTATIONS && nature !== "produit" ? dotations(y, m) : 0); }
+// Réel d'une catégorie (realOf) : resultat.js, avec les mêmes règles que le compte de résultat.
 function budgetMonths(y) { const now = new Date(); return y < now.getFullYear() ? 12 : y > now.getFullYear() ? 0 : now.getMonth() + 1; }
 function budgetRows(y, nature) {
-  const names = new Set(state.categories.filter((c) => (c.nature || "charge") === nature).map((c) => c.name));
-  state.invoices.forEach((v) => { if (invNature(v) === nature && inYearMonth(invDay(v), y, 0)) names.add(v.categoryName || "À catégoriser"); });
+  const names = new Set(state.categories.filter((c) => c.name && catNature(c) === nature).map((c) => c.name));
+  cdrNomsDe(nature, y).forEach((k) => names.add(k));
   if (nature === "charge" && dotations(y, 0)) names.add(DOTATIONS);
   const n = budgetMonths(y), cur = new Date().getMonth() + 1;
   return [...names].sort((a, b) => a.localeCompare(b, "fr")).map((cat) => {
@@ -5579,7 +5538,7 @@ const CAT_REMBOURSEMENT = "Remboursement de créances", CAT_INTERNE = "Virements
 function categoryOptions(sel) {
   // Une catégorie créée en double (sur deux appareils) n'est proposée qu'une fois, sous la nature que retient le calcul.
   const vus = new Set(), uniques = state.categories.filter((c) => !vus.has(c.name) && vus.add(c.name));
-  const byNat = (nat) => uniques.filter((c) => (c.nature || "charge") === nat).sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
+  const byNat = (nat) => uniques.filter((c) => catNature(c) === nat).sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
   return NATURES.map((n) => { const arr = byNat(n.code); return arr.length ? `<optgroup label="${esc(n.label)}">${arr.map((c) => `<option value="${esc(c.name)}" ${c.name === sel ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</optgroup>` : ""; }).join("");
 }
 function ensureCatIds() { state.categories.forEach((c) => { if (!c.id) c.id = uid(); }); }
@@ -5845,7 +5804,7 @@ const DEFAULT_BANK_RULES = [
   { re: /ECHEANCEPRET|ECHEANCE PRET|PGE - PRIME/, cat: "Emprunts", nature: "charge", noReceipt: true },
   { re: /COTISATION.*JAZZ|FRAIS|CIONS?TENUE|COMMISSION|^FACT SGT/, cat: "Frais bancaires", nature: "charge", noReceipt: true },
   { re: /URSSAF/, cat: "Charges sociales", nature: "charge", noReceipt: true },
-  { re: /DGFIP.*TVA|TVA\d|MOTIF: TVA/, cat: "TVA", nature: "charge", noReceipt: true },
+  { re: /DGFIP.*TVA|TVA\d|MOTIF: TVA/, cat: "TVA", nature: "bilan", noReceipt: true },   // TVA reversée à l'État : hors résultat
   { re: /DGFIP|IMPOT|TRESOR PUBLIC/, cat: "Impôts et taxes", nature: "charge", noReceipt: true },
   { re: /AG2R|MALAKOFF|HUMANIS|KLESIA|RETRAITE|PREVOYANCE/, cat: "Retraite et prévoyance", nature: "charge", noReceipt: true },
   { re: /SOGECAP|SOGESSUR|ASSURANCE|AXA |ALLIANZ|MAIF|MACIF|GENERALI/, cat: "Assurances", nature: "charge", noReceipt: false },
@@ -5874,7 +5833,8 @@ function bankAssociateFor(op) {
 }
 function bankRuleFor(op) {
   const hay = bankHaystack(op);
-  const own = [...state.bankRules].filter((r) => r.motif).sort((a, b) => b.motif.length - a.motif.length).find((r) => hay.indexOf(String(r.motif).toUpperCase()) > -1);
+  const sens = op.montant >= 0 ? "credit" : "debit";
+  const own = [...state.bankRules].filter((r) => r.motif && (!r.sens || r.sens === sens) && !MOTIF_GENERIQUE.test(String(r.motif).toUpperCase().trim())).sort((a, b) => b.motif.length - a.motif.length).find((r) => hay.indexOf(String(r.motif).toUpperCase()) > -1);
   if (own) return { categoryName: own.categoryName || "", noReceipt: !!own.noReceipt, source: "règle" };
   if (bankInternalFor(op)) return { categoryName: CAT_INTERNE, noReceipt: true, source: "interne", nature: "bilan" };
   if (bankAssociateFor(op)) return { categoryName: CAT_REMBOURSEMENT, noReceipt: true, source: "associé", nature: "bilan" };
@@ -5938,6 +5898,15 @@ function clientFactureForOp(op) {
   if (!(op.montant > 0)) return null;
   const linked = new Set(state.invoices.map((v) => v.bankFactureId).filter(Boolean));
   return banqueFacturesClients().find((f) => !linked.has(f.fileId) && f.client.ttc != null && Math.abs(f.client.ttc - op.montant) < 0.005 && (!f.client.date || op.date >= f.client.date) && clientNameMatches(f.client.client, bankCounterparty(op) || op.tiers || "")) || null;
+}
+// Facture émise déjà dans l'app et pas encore encaissée, que ce virement règle : même montant TTC au centime,
+// reçu après la date de la facture, au nom du client (la plus ancienne s'il y en a plusieurs).
+function clientInvoiceForOp(op) {
+  if (!(op.montant > 0)) return null;
+  const who = bankCounterparty(op) || op.tiers || op.detail || "";
+  return state.invoices.filter((v) => v.direction === "recette" && !v.bankOpId && v.status !== "payee" && invoiceNumberOf(v) && Math.abs(invTTC(v) - op.montant) < 0.005
+    && (!v.startDate || op.date >= v.startDate) && clientNameMatches(cdrClient(v), who))
+    .sort((a, b) => String(a.startDate || "").localeCompare(String(b.startDate || "")))[0] || null;
 }
 function markClientInvoicePaid(v, op) {
   state.invoices = state.invoices.filter((x) => !(x.bankOpId === op.id && x.id !== v.id && !invoiceNumberOf(x)));   // l'écriture créée par le virement : fusionnée
@@ -6034,6 +6003,9 @@ function importReleve(r) {
     } else if (op.montant > 0) {
       const f = clientFactureForOp(full);
       if (f) { const v = importClientFacture(f).v; if (!v.bankOpId) markClientInvoicePaid(v, full); added++; return; }
+      // La facture émise est déjà dans l'app, pas encore encaissée : ce virement la règle.
+      const v = clientInvoiceForOp(full);
+      if (v) { markClientInvoicePaid(v, full); added++; return; }
     }
     const prov = provisionalFor(op, r.compte);
     if (prov) {   // l'alerte l'avait annoncée : on rattache l'écriture provisoire à l'opération réelle
@@ -6084,15 +6056,22 @@ function facturesSansPaiement() {
     && !amounts.some((a) => Math.abs(a - f.montant) < 0.005));
 }
 // Règle personnelle créée quand Grégory classe une opération : la contrepartie devient le motif.
+// Une règle vaut pour un sens (débit ou crédit) : classer un paiement ne classe jamais un encaissement, ni l'inverse.
+// Pas de règle sur un mot que portent toutes les opérations d'un type (« PAIEMENT », « VIR »…), sur un libellé
+// qui contient un identifiant unique, ni sur le nom de la société elle-même : elle classerait des opérations sans rapport.
+const MOTIF_GENERIQUE = /^(PAIEMENT|CARTE|CB|PRELEVEMENT|PRLV|VIR|VIREMENT|REMISE|CHEQUE|CHQ|FACT|FRAIS|RETRAIT|ECHEANCE|ECHEANCEPRET|COTISATION|COMMISSION|CION)$/;
+const motifInutilisable = (motif) => MOTIF_GENERIQUE.test(motif) || /\d{4,}/.test(motif) || cdrMiens().indexOf(normName(motif)) > -1;
+const sensOp = (op) => (op.montant >= 0 ? "credit" : "debit");
 function learnBankRule(op, categoryName) {
   const motif = (bankCounterparty(op) || (op.nature || "").split(" ")[0] || "").toUpperCase().trim();
-  if (!motif || motif.length < 3) return null;
-  const ex = state.bankRules.find((r) => String(r.motif).toUpperCase() === motif);
-  if (ex) { ex.categoryName = categoryName; return ex; }
-  const r = { id: uid(), motif, categoryName, noReceipt: false, createdAt: Date.now() };
+  if (!motif || motif.length < 3 || motifInutilisable(motif)) return null;
+  const sens = sensOp(op);
+  const ex = state.bankRules.find((r) => String(r.motif).toUpperCase() === motif && (!r.sens || r.sens === sens));
+  if (ex) { ex.categoryName = categoryName; ex.sens = sens; return ex; }
+  const r = { id: uid(), motif, categoryName, noReceipt: false, sens, createdAt: Date.now() };
   state.bankRules.push(r);
-  // Les autres écritures importées sans catégorie et de même contrepartie suivent.
-  banqueOps().forEach((o) => { const v = invoiceOfOp(o.id); if (v && !v.categoryName && bankHaystack(o).indexOf(motif) > -1) v.categoryName = categoryName; });
+  // Les autres écritures importées sans catégorie, de même contrepartie et de même sens, suivent.
+  banqueOps().forEach((o) => { if (sensOp(o) !== sens) return; const v = invoiceOfOp(o.id); if (v && !v.categoryName && bankHaystack(o).indexOf(motif) > -1) v.categoryName = categoryName; });
   return r;
 }
 // ---- Justificatifs à retrouver dans les mails ----
@@ -6690,7 +6669,7 @@ function txComptaCtx(f) {
   const jour = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ""));
   const erreur = !mode ? "Choisis le règlement." : !(ttc > 0) ? "Indique le montant TTC, en euros." : !jour(date) ? "Indique la date." : tva < 0 || tva >= ttc ? "La TVA récupérable doit rester inférieure au montant TTC."
     : !op && !soc ? "Choisis la société." : mode === "associe" && !asso ? "Choisis l'associé qui a payé." : immo && !(years >= 1 && years <= 50) ? "Indique une durée d'amortissement, de 1 à 50 ans." : immo && start && !jour(start) ? "Indique la date de mise en service." : "";
-  const nature = (state.categories.find((c) => c.name === cat) || {}).nature || (avoir ? "produit" : "charge");
+  const catC = state.categories.find((c) => c.name === cat), nature = catC && (catC.nature || normName(catC.name) === "TVA") ? catNature(catC) : (avoir ? "produit" : "charge");
   return { f, fp, u, us, p, R, avoir, simple, devise, origine, eurLu, ops, modes, mode, op, sur: !!(choix && choix.sur), invOp, title, date, ttc, tva, tvaLue, cat, catProposee: o.cat == null && !invOp && !!catDef, soc, assos, asso, immo, years, start, erreur, nature, h: htEtTaux(ttc, tva) };
 }
 // Bas du formulaire, recalculé à chaque frappe : plan d'amortissement, résumé de l'écriture, bouton.
@@ -7151,11 +7130,12 @@ function salaryGenerate(sal) {
 // ----------------------------- Tableau de bord -----------------------------
 function renderDashboard() {
   const now = new Date();
-  const caFacture = sumAmount(recettes().filter((v) => v.status === "emise" || v.status === "payee"));
-  const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee"));
+  // Chiffre d'affaires : les factures émises, pas les encaissements du relevé qui les règlent.
+  const caFacture = sumAmount(recettes().filter((v) => (v.status === "emise" || v.status === "payee") && cdrEstProduit(v)));
+  const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee" && cdrEstProduit(v)));
   const caAEmettre = sumAmount(recettes().filter((v) => v.status === "aEmettre"));
-  const produits = state.invoices.filter((v) => invNature(v) === "produit").reduce((t, v) => t + (v.amount || 0), 0);
-  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0) + dotations(0, 0);   // achats immobilisés : par leurs dotations
+  const produits = sumLines(cdrLinesIn("produit", 0, 0));
+  const charges = sumLines(cdrLinesIn("charge", 0, 0));   // achats immobilisés : par leurs dotations
   const overdue = recettes().filter((v) => v.status !== "payee" && invCashDate(v) < now);
   const toPay = depenses().filter((v) => v.status !== "payee");
   const missionsEnCours = state.missions.filter((m) => m.statusCode === "enCours").length;
@@ -8576,6 +8556,7 @@ function wire() {
   wireBanque(c);
   wireTransactions(c);
   wireRapprochement(c);
+  wireResultat(c);
   wireInvoiceDetail(c);
   // pilotage
   const py = c.querySelector("[data-period-year]"); if (py) py.onchange = () => { cdrPeriod.year = Number(py.value) || 0; if (!cdrPeriod.year) cdrPeriod.month = 0; render(); };
@@ -9650,27 +9631,6 @@ function printReport(fileTitle, subtitle, bodyHtml) {
   window.print();
 }
 const repNum = (v) => euros(v);
-function cdrLines(nature) {
-  const map = {};
-  state.invoices.filter((v) => invNature(v) === nature).forEach((v) => { const k = invImmo(v) ? IMMOS : v.categoryName || "À catégoriser"; map[k] = (map[k] || 0) + (v.amount || 0); });
-  if (nature === "charge") { const d = dotations(0, 0); if (d) map[DOTATIONS] = (map[DOTATIONS] || 0) + d; }
-  return Object.entries(map).filter(([, val]) => val !== 0).sort((a, b) => b[1] - a[1]);
-}
-function reportCDR() {
-  const produits = cdrLinesIn("produit", cdrPeriod.year, cdrPeriod.month), charges = cdrLinesIn("charge", cdrPeriod.year, cdrPeriod.month), bilan = cdrLinesIn("bilan", cdrPeriod.year, cdrPeriod.month);
-  const totP = produits.reduce((t, l) => t + l[1], 0), totC = charges.reduce((t, l) => t + l[1], 0);
-  const tbl = (title, arr, tot) => `<div class="rep-section">${title}</div>
-    <table class="rep-table"><thead><tr><th>Catégorie</th><th class="num">Montant HT</th></tr></thead><tbody>
-    ${arr.length ? arr.map((l) => `<tr><td>${esc(l[0])}</td><td class="num">${repNum(l[1])}</td></tr>`).join("") : '<tr><td colspan="2">—</td></tr>'}
-    <tr class="rep-total"><td>Total ${title.toLowerCase()}</td><td class="num">${repNum(tot)}</td></tr></tbody></table>`;
-  return tbl("Produits", produits, totP) + tbl("Charges", charges, totC) +
-    `<table class="rep-table"><tbody><tr class="rep-total"><td>Résultat à date (produits − charges)</td><td class="num">${repNum(totP - totC)}</td></tr></tbody></table>` +
-    (bilan.length ? `<div class="rep-section">Hors résultat (mouvements de bilan, non comptés)</div><table class="rep-table"><tbody>${bilan.map((l) => `<tr><td>${esc(l[0])}</td><td class="num">${repNum(l[1])}</td></tr>`).join("")}</tbody></table>` : "") +
-    ((immos) => immos.length ? `<div class="rep-section">Immobilisations et amortissements (linéaire, prorata du temps)</div><table class="rep-table"><thead><tr><th>Bien</th><th>Mise en service</th><th class="num">Base HT</th><th class="num">Durée</th><th class="num">Dotation</th><th class="num">Amorti</th><th class="num">Valeur nette</th></tr></thead><tbody>
-      ${immos.map((x) => `<tr><td>${esc(x.v.title || "Immobilisation")}</td><td>${esc(fmtDate(x.start))}</td><td class="num">${repNum(x.base)}</td><td class="num">${esc(String(Number(x.v.amort.years)).replace(".", ","))} an${Number(x.v.amort.years) > 1 ? "s" : ""}</td><td class="num">${repNum(x.dotation)}</td><td class="num">${repNum(x.cumul)}</td><td class="num">${repNum(x.net)}</td></tr>`).join("")}
-      <tr class="rep-total"><td colspan="2">Total</td><td class="num">${repNum(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${repNum(immos.reduce((t, x) => t + Math.round(x.dotation * 100), 0) / 100)}</td><td class="num">${repNum(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${repNum(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>` : "")(immobilisations(cdrPeriod.year, cdrPeriod.month)) +
-    `<div class="rep-date">Montants HT · ${esc(periodLabel(cdrPeriod))}.</div>`;
-}
 function reportTresorerie() {
   const now = new Date();
   const ents = treasuryEntities();
@@ -9755,10 +9715,10 @@ function openTempsPdfDialog() {
 }
 function reportDashboard() {
   const now = new Date();
-  const caFacture = sumAmount(recettes().filter((v) => v.status === "emise" || v.status === "payee"));
-  const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee"));
-  const produits = state.invoices.filter((v) => invNature(v) === "produit").reduce((t, v) => t + (v.amount || 0), 0);
-  const charges = state.invoices.filter((v) => invNature(v) === "charge").reduce((t, v) => t + (v.amount || 0), 0) + dotations(0, 0);   // achats immobilisés : par leurs dotations
+  const caFacture = sumAmount(recettes().filter((v) => (v.status === "emise" || v.status === "payee") && cdrEstProduit(v)));
+  const caEncaisse = sumAmount(recettes().filter((v) => v.status === "payee" && cdrEstProduit(v)));
+  const produits = sumLines(cdrLinesIn("produit", 0, 0));
+  const charges = sumLines(cdrLinesIn("charge", 0, 0));   // achats immobilisés : par leurs dotations
   const line = (k, v) => `<tr><td>${k}</td><td class="num">${v}</td></tr>`;
   return `<div class="rep-section">Activité (HT)</div><table class="rep-table"><tbody>
       ${line("CA facturé (émises + payées)", repNum(caFacture))}${line("CA encaissé (payées)", repNum(caEncaisse))}
@@ -9855,6 +9815,14 @@ seedVip(); seedLexique();
 seedBilan();
 seedPipelines();
 handleAddContactParam();
+// La TVA reversée à l'État, ou remboursée par lui, n'est ni une charge ni un produit : la catégorie « TVA » est hors
+// résultat (jusqu'en v176, l'app la créait en charge). Enregistrement « silencieux » : une correction faite au
+// démarrage ne doit pas dater la copie locale comme récente — une copie ancienne passerait alors pour la bonne
+// et écraserait le Drive à la fusion. Les calculs n'en dépendent pas (catNature).
+(function tvaHorsResultat() {
+  let n = 0; state.categories.forEach((c) => { if (c && normName(c.name) === "TVA" && c.nature !== "bilan") { c.nature = "bilan"; n++; } });
+  if (n) save({ silent: true });
+})();
 // Passage à IndexedDB (v176) : l'état et la base y sont recopiés tels quels — l'état d'abord —, puis la base,
 // la copie la plus lourde, quitte localStorage, ce qui y libère la place des réglages et des jetons.
 (function migrerStockage() {
