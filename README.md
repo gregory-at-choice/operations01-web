@@ -310,6 +310,17 @@ Un achat documenté par plusieurs fichiers (facture et reçu de carte) est compt
 
 **Budget.** Le suivi des charges ne compte plus les recettes sans catégorie dans la ligne « À catégoriser » : le total du budget des charges est de nouveau celui du compte de résultat.
 
+## Stockage sur l'appareil : IndexedDB (v176)
+
+Jusqu'à la v175, l'app rangeait dans `localStorage` deux copies complètes des données : l'état, et la « base » de synchronisation (ce qui est sur le Drive, pour la fusion à trois voies). Safari limite `localStorage` à 5 Mo par site et compte deux octets par caractère dès qu'un texte contient un « € » ou un « → » : les deux copies (≈ 2,4 Mo chacune) ne tenaient plus ensemble, d'où « The quota has been exceeded » sur iPhone. Plus grave, l'état pouvait ne plus s'enregistrer alors que la base, elle, l'était : au démarrage suivant, une copie locale ancienne était comparée à une base plus récente, et ses anciennes versions passaient pour des modifications (et ses fiches absentes pour des suppressions).
+
+Désormais :
+
+- **`stockage.js`** lit les données dans **IndexedDB** (des centaines de Mo) avant de lancer `app.js`, qui les retrouve de façon synchrone (`window.Stockage.initial`). L'état et la base y sont enregistrés à chaque modification, datés ; `localStorage` ne garde qu'un double de l'état, tant qu'il a la place — un double qui ne tient plus est retiré, jamais laissé périmé. Au démarrage, la copie la plus récente l'emporte. Au premier lancement de la v176, les deux copies sont recopiées dans IndexedDB et la base quitte `localStorage`.
+- **La fusion vérifie que la base est bien un ancêtre de la copie locale** : une copie locale plus ancienne que la base (enregistrement manqué) n'a rien que le Drive n'ait déjà ; le Drive l'emporte alors partout où il diffère. L'état est enregistré avant la base, pour qu'une fermeture entre les deux ne crée jamais l'inverse.
+- Sans IndexedDB (navigateur ancien), tout reste dans `localStorage`, comme avant ; IndexedDB muet plus de 6 s : l'app démarre sur `localStorage` et n'écrit pas dans IndexedDB de la session ; IndexedDB qui refuse une écriture : signalé une fois, `localStorage` prend le relais.
+- Le menu ne signale plus que les erreurs de la version en cours (les précédentes restent dans « Dernières erreurs »).
+
 ## Présentation : règles de style rétablies (v175)
 
 Un bloc de `styles.css` avait disparu par accident à la v71. Depuis, plusieurs éléments s'affichaient avec le style par défaut du navigateur : le bouton « ‹ retour » des fiches, la cloche de notifications et sa pastille, la barre Drive du menu (qui n'était plus ancrée en bas), les barres d'avancement des projets, les pastilles de compteur et d'alerte, les titres de section, les lignes de mails. Ces règles sont rétablies telles quelles ; celles des écrans refaits depuis (brief du matin, entrées d'historique) ne le sont pas. Le bandeau « Installer choice », rétabli en v174, est masqué tant que le navigateur ne propose pas l'installation et ne laisse plus défiler la page.

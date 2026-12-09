@@ -39,20 +39,31 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v175";
+const APP_VERSION = "v176";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
+const STORE_T_KEY = "operations01_t";       // date de la copie de localStorage (voir load)
+let stateStamp = 0;                          // date du dernier enregistrement local (strictement croissante)
 let state = load();
 
 function blankState() {
   return { companies: [], contacts: [], categories: [], invoices: [], missions: [], tasks: [], actions: [], rendezvous: [], recurrences: [], slots: [], accounts: [], ccaMovements: [], salaries: [], journalEntries: [], pushSubscriptions: [], recordings: [], lexique: [], leave: defaultLeave(), readerOrder: [], readerCurrent: null, pdfOrder: [], pdfCurrent: null, mailboxes: [], mailLinks: {}, notifs: [], notifSeen: {}, evSteps: {}, evEdits: {}, evDecisions: {}, evClassement: {}, evLearn: {}, evRequests: {}, bankRules: [], bankMap: {}, bankSkip: {}, rapDecisions: {}, vipSenders: [], budgets: [], pipelines: [], deals: [], contactIgnore: {}, updatedAt: 0 };
 }
+// Où sont les données sur l'appareil (v176) : dans IndexedDB (lu par stockage.js avant le lancement de l'app,
+// voir ce fichier), et en double dans localStorage quand il a la place. Chaque copie est datée (`t`) : au
+// démarrage, la plus récente l'emporte ; à défaut de date (versions ≤ v175), localStorage.
+function stockageInitial() { return (window.Stockage && window.Stockage.initial) || {}; }
 function load() {
-  try {
-    const raw = localStorage.getItem(STORE_KEY);
-    if (raw) return Object.assign(blankState(), JSON.parse(raw));
-  } catch (e) {}
+  let ls = null, lsT = 0;
+  try { ls = localStorage.getItem(STORE_KEY); lsT = ls ? Number(localStorage.getItem(STORE_T_KEY)) || 0 : 0; } catch (e) { ls = null; }
+  const ini = stockageInitial().etat, idb = ini && typeof ini.json === "string" ? ini : null;
+  stateStamp = Math.max(lsT, idb ? Number(idb.t) || 0 : 0);
+  const copies = idb && (!ls || (Number(idb.t) || 0) > lsT) ? [idb.json, ls] : [ls, idb && idb.json];
+  for (const raw of copies) {
+    if (!raw) continue;
+    try { const o = JSON.parse(raw); if (o && typeof o === "object") return Object.assign(blankState(), o); } catch (e) {}
+  }
   return blankState();
 }
 // `updatedAt` date la dernière modification faite par l'utilisateur : c'est elle
@@ -70,17 +81,45 @@ function save(opts) {
   storeState();
   if (window.DriveSync && DriveSync.isConnected()) DriveSync.push(state);
 }
-// Écriture locale de l'état. Un stockage plein (Safari limite à ~5 Mo) ne doit
-// pas faire échouer l'action : on prévient, et le Drive reste à jour.
-let storeFullWarned = false;
+// Écriture locale de l'état : IndexedDB d'abord (la place ne manque pas), et un double dans localStorage
+// tant qu'il tient (Safari : 5 Mo pour tout le site). Un double qui ne tient plus est retiré — une copie
+// ancienne ne doit jamais passer pour la bonne — et on n'insiste plus de la session. Un enregistrement local
+// impossible ne fait jamais échouer l'action : le Drive reste à jour.
+let storeFullWarned = false, lsSansPlace = false;
 function storeState() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); return true; }
-  catch (e) {
-    reportError(e, "enregistrement local");
-    if (!storeFullWarned) { storeFullWarned = true; try { toast("Stockage de l'appareil plein : les données restent sur le Drive."); } catch (e2) {} }
-    return false;
+  let json;
+  try { json = JSON.stringify(state); } catch (e) { reportError(e, "enregistrement local"); return false; }
+  const t = stateStamp = Math.max(Date.now(), stateStamp + 1);
+  const idb = !!(window.Stockage && window.Stockage.actif());
+  if (idb) window.Stockage.ecrire("etat", { t, json });
+  if (!lsSansPlace) {
+    try { localStorage.setItem(STORE_KEY, json); localStorage.setItem(STORE_T_KEY, String(t)); }
+    catch (e) {
+      try { localStorage.removeItem(STORE_KEY); localStorage.removeItem(STORE_T_KEY); } catch (e2) {}
+      if (idb) lsSansPlace = true;
+      else storeFailed(e, "enregistrement local");
+    }
   }
+  return true;
 }
+function storeFailed(e, where) {
+  reportError(e, where);
+  if (!storeFullWarned) { storeFullWarned = true; try { toast("Enregistrement sur l'appareil impossible : les données restent sur le Drive."); } catch (e2) {} }
+}
+// IndexedDB qui refuse une écriture (disque plein…) : on le signale une fois, et localStorage reprend le relais
+// s'il en a la place.
+const idbFailed = {};
+if (window.Stockage && window.Stockage.surEchec) window.Stockage.surEchec((e, cle) => {
+  if (cle === "etat") {
+    lsSansPlace = false;
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); localStorage.setItem(STORE_T_KEY, String(stateStamp)); }
+    catch (e2) { try { localStorage.removeItem(STORE_KEY); localStorage.removeItem(STORE_T_KEY); } catch (e3) {} }
+  }
+  if (idbFailed[cle]) return;
+  idbFailed[cle] = true;
+  if (cle === "etat") storeFailed(e, "enregistrement sur l'appareil (IndexedDB)");
+  else reportError(e, "enregistrement de la base de synchronisation (IndexedDB)");
+});
 // L'état venant de Drive (fusionné avec le nôtre) devient l'état courant.
 function adoptRemote(remote, why) {
   state = Object.assign(blankState(), remote);
@@ -115,10 +154,24 @@ const SYNC_COLLECTIONS = ["companies", "contacts", "categories", "invoices", "mi
 const SYNC_NESTED = { missions: "entries" };
 const SYNC_MAPS = ["mailLinks", "notifSeen", "evSteps", "evEdits", "evDecisions", "evClassement", "evLearn", "evRequests", "evRequested", "livraisonsVues", "bankMap", "bankSkip", "contactIgnore", "rapDecisions"];
 const sigOf = (r) => JSON.stringify(r, (k, v) => (k === "_t" ? undefined : v));
-let syncBase = (() => { try { const r = localStorage.getItem(BASE_KEY); return r ? JSON.parse(r) : null; } catch (e) { return null; } })();
+// La base vit dans IndexedDB depuis la v176 ; localStorage ne sert plus que si IndexedDB manque. Une base qui
+// n'a pas pu être enregistrée est retirée : une base périmée fausserait la prochaine fusion (voir mergeStates).
+let syncBase = (() => {
+  const ini = stockageInitial().base;
+  let json = ini && typeof ini.json === "string" ? ini.json : null;
+  if (!json) { try { json = localStorage.getItem(BASE_KEY); } catch (e) { json = null; } }
+  try { return json ? JSON.parse(json) : null; } catch (e) { return null; }
+})();
 function setSyncBase(obj) {
-  syncBase = typeof obj === "string" ? JSON.parse(obj) : obj;
-  try { localStorage.setItem(BASE_KEY, typeof obj === "string" ? obj : JSON.stringify(obj)); } catch (e) {}
+  let json;
+  try { json = typeof obj === "string" ? obj : JSON.stringify(obj); syncBase = JSON.parse(json); }   // copie : l'état ne la modifie pas en place
+  catch (e) { return; }
+  if (window.Stockage && window.Stockage.actif()) {
+    window.Stockage.ecrire("base", { t: Date.now(), json });
+    try { localStorage.removeItem(BASE_KEY); } catch (e) {}
+  } else {
+    try { localStorage.setItem(BASE_KEY, json); } catch (e) { try { localStorage.removeItem(BASE_KEY); } catch (e2) {} }
+  }
 }
 // Index des signatures au dernier enregistrement : sert à repérer les fiches
 // modifiées pour les dater.
@@ -205,6 +258,11 @@ function mergeMap(base, local, remote) {
 }
 function mergeStates(base, local, remote) {
   base = base || {}; local = local || {}; remote = remote || {};
+  // La base doit être un ancêtre de la copie locale. Une copie locale plus ancienne que la base (son
+  // enregistrement a échoué — stockage plein — ou l'app a été fermée avant) n'a rien que le Drive n'ait déjà :
+  // la comparer à la base ferait passer ses anciennes versions pour des modifications, et ses fiches absentes
+  // pour des suppressions. Elle sert alors elle-même de base : le Drive l'emporte partout où il diffère.
+  if ((Number(local.syncT) || 0) < (Number(base.syncT) || 0)) base = local;
   const ctx = { local, remote };
   const out = Object.assign(blankState(), remote);
   SYNC_COLLECTIONS.forEach((k) => { out[k] = mergeList(base[k], local[k], remote[k], ctx, k, SYNC_NESTED[k]); });
@@ -231,9 +289,11 @@ function mergeStates(base, local, remote) {
 function applyRemote(remote) {
   if (!remote) { DriveSync.push(state); return; }
   const merged = mergeStates(syncBase, state, remote);
-  setSyncBase(remote);
   state = Object.assign(blankState(), merged);
+  // L'état d'abord, la base ensuite : si l'app est fermée entre les deux, la base enregistrée reste plus
+  // ancienne que l'état (fusion juste), jamais l'inverse.
   storeState();
+  setSyncBase(remote);
   rebuildStampIndex(state);
   if (sigOf(state) !== sigOf(remote)) DriveSync.push(state);
 }
@@ -501,6 +561,9 @@ function reportError(e, where) {
   return entry;
 }
 function clearErrors() { try { localStorage.removeItem(ERR_KEY); } catch (e) {} }
+// Le menu ne signale que les erreurs de la version en cours : une erreur corrigée par une mise à jour ne doit pas
+// continuer d'alarmer (elle reste lisible dans « Dernières erreurs »).
+const erreursVersion = () => errorLog().filter((x) => x && x.v === APP_VERSION);
 function errorReportText() {
   return errorLog().map((x) => `${x.t} · ${x.v} · ${x.where}\n${x.msg}\n${x.stack}\n${x.ua}`).join("\n\n");
 }
@@ -620,7 +683,7 @@ function showMoreSheet() {
     <div class="sheet-grid">${items}</div>
     ${driveSheetRow()}
     <div class="sheet-foot"><span class="muted" style="font-size:13px">Version ${APP_VERSION}</span><button class="btn ghost small" data-sheet-backups>${icon("archive")} Sauvegardes</button><button class="btn ghost small" data-sheet-update>${icon("refresh")} Mettre à jour</button></div>
-    ${errorLog().length ? `<div class="sheet-foot" style="border-top:0;padding-top:0"><button class="btn ghost small" data-sheet-errors style="color:#d9534f">${icon("alert")} Dernière erreur : ${esc(errorLog()[0].msg.slice(0, 60))}</button></div>` : ""}`);
+    ${erreursVersion().length ? `<div class="sheet-foot" style="border-top:0;padding-top:0"><button class="btn ghost small" data-sheet-errors style="color:#d9534f">${icon("alert")} Dernière erreur : ${esc(erreursVersion()[0].msg.slice(0, 60))}</button></div>` : ""}`);
   document.querySelectorAll("[data-modal-close]").forEach((b) => b.onclick = closeModal);
   const se = document.querySelector("[data-sheet-errors]"); if (se) se.onclick = () => { closeModal(); showErrorPanel(); };
   document.querySelectorAll("[data-sheet-go]").forEach((b) => b.onclick = () => { closeModal(); go(b.dataset.sheetGo); });
@@ -9792,6 +9855,18 @@ seedVip(); seedLexique();
 seedBilan();
 seedPipelines();
 handleAddContactParam();
+// Passage à IndexedDB (v176) : l'état et la base y sont recopiés tels quels — l'état d'abord —, puis la base,
+// la copie la plus lourde, quitte localStorage, ce qui y libère la place des réglages et des jetons.
+(function migrerStockage() {
+  const S = window.Stockage; if (!(S && S.actif())) return;
+  const ini = stockageInitial();
+  let lsBase = null; try { lsBase = localStorage.getItem(BASE_KEY); } catch (e) {}
+  let etat = Promise.resolve(true);
+  if (!ini.etat) { try { const json = JSON.stringify(state); stateStamp = Math.max(Date.now(), stateStamp + 1); etat = S.ecrire("etat", { t: stateStamp, json }); } catch (e) {} }
+  if (!lsBase) return;
+  const base = ini.base ? Promise.resolve(true) : etat.then(() => S.ecrire("base", { t: Date.now(), json: lsBase }));
+  base.then((ok) => { if (ok) { try { localStorage.removeItem(BASE_KEY); } catch (e) {} } });
+})();
 render();
 renderDriveBar();
 if (window.DriveSync && DriveSync.setMerger) DriveSync.setMerger((remote, local) => mergeStates(syncBase, local, remote));
