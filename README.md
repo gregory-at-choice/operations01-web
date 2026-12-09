@@ -340,6 +340,24 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## TVA récupérable par catégorie ; contrôle de la TVA des justificatifs (v183)
+
+**TVA récupérable ou non.** Chaque catégorie de charges porte une case « TVA récupérable » (Finances → Catégories). À défaut de réglage, elle est décochée pour les noms qui évoquent une assurance, un loyer ou des locaux, un transport de personnes (avion, train, taxi, VTC), un hébergement, des intérêts ou un emprunt, un don, des impôts et taxes, des salaires (`tvaRecuperable`). Pour une telle dépense, la déclaration ne déduit pas la TVA saisie et le compte de résultat compte le TTC. Le formulaire « Comptabiliser » et le lot n'y proposent pas de TVA.
+
+**Contrôle de la TVA** (Finances → TVA, sous la déclaration ; renvoi depuis le compte de résultat). Pour les dépenses de l'exercice, l'app compare l'écriture et le justificatif lu (TTC, TVA, pays, objet) et range chaque écart dans un groupe :
+- TVA lue mais pas récupérée, au même TTC, avec un bouton « Récupérer » ;
+- justificatif sans TVA ;
+- TVA déduite mais absente du justificatif ;
+- TVA différente du justificatif ;
+- TVA lue avec un autre montant TTC ;
+- TVA d'un fournisseur étranger ;
+- TVA déduite sur une dépense sans TVA récupérable ;
+- dépense sans justificatif ni TVA.
+
+Les boutons alignent une écriture ou tout un groupe ; le TTC ne change jamais. La nature de l'achat est aussi lue sur le justificatif, quelle que soit la catégorie : un taxi, un hôtel, un billet d'avion ou de train, une location ou l'entretien d'une voiture n'est jamais proposé à la récupération. Le ticket de carte d'un repas pris à l'hôtel ou en gare compte comme un repas. Pour le carburant, l'app propose 80 % de la TVA lue (voiture de tourisme).
+
+**Doublons.** Une dépense que le compte de résultat écarte comme doublon n'est plus comptée dans la TVA déductible : sa TVA n'est déduite qu'une fois.
+
 ## Corrections de classement par lien ; échéances de prêt ventilées (v182)
 
 **Corrections reçues par un lien.** Un lot de corrections préparé pour l'utilisateur arrive par un lien `…/#corrections=CODE` ou par le code seul, collé dans « Compte de résultat → Corrections… ». Le code (JSON en base64url, aucun montant) ne peut que créer des catégories, classer des opérations des relevés (importées au besoin) ou des écritures saisies hors relevé, retenir des règles pour les opérations à venir et réunir une saisie avec l'opération du relevé qu'elle double, au même TTC. Le lien ouvert, le code quitte l'adresse et un bandeau du compte de résultat le propose. Rien ne change avant « Appliquer » : la fenêtre groupe les opérations par catégorie d'arrivée (avec l'ancienne), liste les doublons et les règles, et met de côté ce qui est introuvable, ignoré ou de montant différent. Appliquer une seconde fois le même lot ne fait rien.

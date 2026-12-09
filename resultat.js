@@ -148,7 +148,7 @@ function cdrRembourse(v, fournisseurs) {
 
 function cdrCle() {
   const D = state.rapDecisions || {}, dec = Object.keys(D).filter((k) => k.indexOf("ed:") === 0 || k.indexOf("fr:") === 0).map((k) => k + "=" + D[k]).join(",");
-  return [state.categories.map((c) => c.name + ":" + c.nature).join(","), state.companies.map((c) => c.name).join(","), dec,
+  return [state.categories.map((c) => c.name + ":" + c.nature + (typeof c.tvaRecup === "boolean" ? ":" + c.tvaRecup : "")).join(","), state.companies.map((c) => c.name).join(","), dec,
     ((banqueStore && banqueStore.comptes) || []).map((c) => c.titulaire).join(","), (banqueStore && banqueStore.qualifsMarque) || "",
     state.invoices.map((v) => [v.id, v.amount, v.vatRate, v.direction, v.categoryName, v.bankOpId, v.bankCompte, v.status, v.payMode, v.startDate, v.paymentDate,
       v.provisoire ? 1 : 0, v.amort ? v.amort.years : "", v.title, v.reference, v.receiptUrl ? 1 : 0, v.bankFactureId || "", (v.bankDetail || "").length, v.contactId || ""].join("~")).join("|")].join("#");
@@ -192,6 +192,8 @@ function cdrCalcul() {
       }
       return add(v, { cle: k, nature: "charge", montant: cdrArrondi(montant - p.capital), note: `Intérêts et assurance de l'échéance ; le capital (${euros(p.capital)}) est hors résultat.`, exclu: d ? "doublon" : "", doublon: d });
     }
+    // TVA saisie sur une dépense dont la catégorie ne la récupère pas : la charge est le TTC.
+    if (typeof tvaNonRecupSur === "function" && tvaNonRecupSur(v)) return add(v, { cle: k, nature: "charge", montant: cdrArrondi(invTTC(v)), note: "TVA non récupérable dans cette catégorie : la charge est le montant TTC.", exclu: d ? "doublon" : "", doublon: d });
     add(v, { cle: k, nature: "charge", montant, exclu: d ? "doublon" : "", doublon: d });
   });
   return (cdrCache = { cle, postes, parEcr, reglements: regl, doublons: dbl });
@@ -324,14 +326,19 @@ function financeCDR() {
       ${immos.map((x) => `<tr><td><a href="#" data-open-invoice="${x.v.id}">${esc(x.v.title || "Immobilisation")}</a></td><td>${esc(fmtDate(x.start))}</td><td class="num">${euros(x.base)}</td><td class="num">${esc(String(Number(x.v.amort.years)).replace(".", ","))} an${Number(x.v.amort.years) > 1 ? "s" : ""}</td><td class="num">${euros(x.dotation)}</td><td class="num">${euros(x.cumul)}</td><td class="num"><strong>${euros(x.net)}</strong></td></tr>`).join("")}
       <tr class="immo-total"><td colspan="2">Total</td><td class="num">${euros(immos.reduce((t, x) => t + x.base, 0))}</td><td></td><td class="num">${euros(dotP)}</td><td class="num">${euros(immos.reduce((t, x) => t + x.cumul, 0))}</td><td class="num">${euros(immos.reduce((t, x) => t + x.net, 0))}</td></tr></tbody></table>
       <div class="muted" style="font-size:12px;margin:6px 0 4px">Amortissement linéaire, au prorata du temps depuis la mise en service (mois de 30 jours). Ces achats ne sont pas dans les charges : seule leur dotation y entre, ligne « ${DOTATIONS} ».</div></div>` : "";
-  const ttcN = cdrPostesDe("charge", y, m).filter((x) => !x.exclu && x.v.bankOpId && !(Number(x.v.vatRate) > 0) && !cdrPret(x.v)).length;
+  // TVA à revoir sur l'exercice : lue sur un justificatif sans être récupérée, absente d'un justificatif, déduite à tort.
+  const TC = y && typeof tvaControle === "function" ? tvaControle(y) : null;
+  const tvaLueN = TC ? TC.aRecuperer.filter((x) => x.applicable) : [], tvaLueT = tvaLueN.reduce((t, x) => t + x.tvaCible, 0);
+  const tvaTort = TC ? TC.tvaSansPiece.length + TC.etranger.length + TC.ecart.length + TC.nonRecup.length : 0;
+  const tvaNote = !TC ? "" : [tvaLueN.length ? `${euros(tvaLueT)} de TVA lue sur ${tvaLueN.length} justificatif${tvaLueN.length > 1 ? "s" : ""} reste${tvaLueN.length > 1 ? "nt" : ""} à récupérer` : "",
+    TC.sansTvaPiece.length ? `${TC.sansTvaPiece.length} justificatif${TC.sansTvaPiece.length > 1 ? "s" : ""} sans TVA` : "", tvaTort ? `${tvaTort} écriture${tvaTort > 1 ? "s" : ""} à aligner` : ""].filter(Boolean).join(", ");
   const corr = typeof correctionsEnAttente !== "undefined" && correctionsEnAttente ? `<div class="card cdr-verif"><div class="cdr-v" style="border-top:0;padding:0"><span class="cdr-v-ic">✎</span><div class="grow"><strong>Corrections de classement reçues par lien.</strong> Chacune s'affiche avant d'être appliquée. <button class="btn small" data-cdr-corr-lien>Les voir</button></div></div></div>` : "";
   const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn ghost small" data-cdr-corrections>Corrections…</button><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>${corr}`;
   const res = cdrArrondi(totP - totC), resP = cdrArrondi(totPP - totCP);
   return `${bar}${y ? plChart(y) : ""}
     <div class="card" style="margin-top:12px"><div class="cdr-res"><strong class="cdr-nom">Résultat · ${esc(periodLabel(p))}</strong>${prev ? `<span class="muted cdr-prev">${euros(resP)}</span>` : ""}
       <strong class="cdr-val" style="color:${res >= 0 ? "var(--positive)" : "#d23c3c"};font-size:19px">${euros(res)}</strong>${prev ? delta(res, resP) : ""}</div>
-      <div class="muted" style="font-size:13px;margin-top:4px">Montants HT, par date de facture.${prev ? ` Colonne de gauche : même période de ${prev}.` : ""} Hors résultat : virements entre vos comptes, encaissements de factures déjà comptées, capital des emprunts, TVA reversée${immos.length ? ", achats immobilisés" : ""}.${ttcN ? ` ${ttcN} opération${ttcN > 1 ? "s" : ""} du relevé sans taux de TVA ${ttcN > 1 ? "comptent" : "compte"} pour ${ttcN > 1 ? "leur" : "son"} montant TTC : indiquez le taux pour en retirer la TVA récupérable.` : ""}</div></div>
+      <div class="muted" style="font-size:13px;margin-top:4px">Montants HT, par date de facture.${prev ? ` Colonne de gauche : même période de ${prev}.` : ""} Hors résultat : virements entre vos comptes, encaissements de factures déjà comptées, capital des emprunts, TVA reversée${immos.length ? ", achats immobilisés" : ""}.${tvaNote ? ` TVA : ${tvaNote}. <a href="#" class="lien-action" data-cdr-tva>Contrôle de la TVA</a>` : ""}</div></div>
     ${verifHtml}${bloc("Produits", "produit", GP, totP, totPP, pP, "var(--finance)")}${attente}${bloc("Charges", "charge", GC, totC, totCP, pC, "var(--alert)")}${hors}${immoHtml}`;
 }
 
@@ -440,6 +447,7 @@ function wireResultat(c) {
   const on = (sel, fn) => c.querySelectorAll(sel).forEach((b) => (b.onclick = (e) => { if (e) e.preventDefault(); fn(b); }));
   on("[data-cdr-reclasser]", (b) => cdrOuvrirReclasser(b.dataset.cdrReclasser));
   on("[data-cdr-corrections]", () => ouvrirCorrectionsSaisie());
+  on("[data-cdr-tva]", () => { if (cdrPeriod.year) tvaPeriod.year = cdrPeriod.year; financeTab = "tva"; render(); window.scrollTo(0, 0); });
   on("[data-cdr-corr-lien]", () => { const t = correctionsEnAttente; correctionsEnAttente = null; render(); correctionsLire(t); });
   on("[data-cdr-ligne]", (b) => { const id = b.dataset.cdrLigne; if (cdrOuverts[id]) delete cdrOuverts[id]; else cdrOuverts[id] = true; render(); });
   on("[data-cdr-pasdouble]", (b) => { rapDec()["ed:" + b.dataset.cdrPasdouble] = 1; save(); render(); toast("Les deux écritures sont comptées."); });

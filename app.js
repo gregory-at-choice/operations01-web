@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v182";
+const APP_VERSION = "v183";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5246,8 +5246,132 @@ function plChart(y) {
   return `<div class="pl-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Produits et charges par mois">${ticks}${bars}</svg>${legend}</div>`;
 }
 // ---- Compte de résultat (financeCDR, reportCDR) : resultat.js ----
+// ---- TVA récupérable ou non, par catégorie ----
+// Certaines dépenses n'ouvrent pas droit à déduction : assurances (exonérées), loyers sans TVA, transport de personnes
+// (avion, train, taxi), hébergement, intérêts et emprunts, dons, impôts et taxes, salaires. Réglable par catégorie
+// (Finances → Catégories) ; à défaut, d'après le nom. Une telle dépense compte pour son TTC et sa TVA n'est pas déduite.
+const TVA_NON_RECUP_RE = /assurance|loyer|locaux|avion|a[ée]rien|train|taxi|vtc|h[ôo]tel|h[ée]bergement|int[ée]r[êe]ts|emprunt|\bdons?\b|m[ée]c[ée]nat|imp[ôo]ts?\b|\btaxes?\b|salaire|cotisations? sociales|urssaf|amende/i;
+const tvaRecupDefaut = (nom) => !TVA_NON_RECUP_RE.test(String(nom || ""));
+function tvaRecuperable(nom) {
+  if (!nom) return true;
+  const c = state.categories.find((x) => x.name === nom);
+  return c && typeof c.tvaRecup === "boolean" ? c.tvaRecup : tvaRecupDefaut(nom);
+}
+// TVA comptée sur une dépense dont la catégorie ne la récupère pas : la charge est alors le TTC.
+const tvaNonRecupSur = (v) => v.direction === "depense" && Number(v.vatRate) > 0 && !tvaRecuperable(v.categoryName);
+// Pièces lues qui justifient une écriture : celles qu'elle nomme, sinon le justificatif d'achat de chacun de ses fichiers
+// (pour un fichier de plusieurs achats, celui du même TTC). null : pièce non lue ou ambiguë.
+function tvaPiecesDe(v) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null; if (!R || !R.P) return null;
+  if (!R.piecesParFichier) { R.piecesParFichier = {}; Object.values(R.P).forEach((p) => { if (p.justificatif && p.sens !== "vente") (R.piecesParFichier[p.fileId] = R.piecesParFichier[p.fileId] || []).push(p); }); }
+  if (v.bankPieceIds && v.bankPieceIds.length) { const ps = v.bankPieceIds.map((id) => R.P[id]).filter(Boolean); return ps.length === v.bankPieceIds.length ? ps : null; }
+  const ids = [v.bankFactureId || driveIdOf(v.receiptUrl) || v.receiptFileId].concat(v.bankFactureIds || []).filter((x, i, a) => x && a.indexOf(x) === i);
+  if (!ids.length) return [];
+  const ttc = invTTC(v), out = [];
+  for (const id of ids) {
+    const ps = R.piecesParFichier[id] || []; if (!ps.length) return null;
+    const p = ps.length === 1 ? ps[0] : ps.filter((x) => x.ttc != null && Math.abs(x.ttc - ttc) < 0.015).length === 1 ? ps.find((x) => x.ttc != null && Math.abs(x.ttc - ttc) < 0.015) : null;
+    if (!p) return null; if (out.indexOf(p) < 0) out.push(p);
+  }
+  return out;
+}
+// Nature d'achat sans TVA déductible, lue sur le justificatif (émetteur et objet), quelle que soit la catégorie :
+// transport de personnes, hébergement, location de voiture de tourisme, billet d'avion, assurance, loyer.
+const TVA_NATURES = [
+  [/\btaxis?\b|\bvtc\b|\bg7\b|\buber\b(?!\s*eats)|\bbolt\b|\bheetch\b/i, "transport de personnes"],
+  [/\bsncf\b|\btgv\b|\bouigo\b|\bter\b|\bratp\b|\bnavigo\b|m[ée]tro|\brer\b|\btramway\b|\bbillets? de train\b|mobilit[ée]s/i, "transport de personnes"],
+  [/billets? d'avion|\bvols?\b|air france|easyjet|ryanair|transavia|lufthansa|klm\b|emirates|singapore airlines|\bcompagnie a[ée]rienne/i, "billet d'avion"],
+  [/h[ôo]tel|\bnuit[ée]?e?s?\b|h[ée]bergement|airbnb|booking\.com|novotel|\bibis\b|\bmercure\b.*nuit/i, "hébergement"],
+  [/location (de )?(voiture|v[ée]hicule)|rent[- ]?a[- ]?car|\bhertz\b|europcar|\bsixt\b|enterprise rent|\bavis budget\b/i, "location de voiture"],
+  [/entretien (de la |du |d'un )?(voiture|v[ée]hicule|auto)|r[ée]vision|vidange|\bpneus?\b|pneumatiques?|carrosserie|\bgarage\b|bmw service|m[ée]canique auto/i, "entretien de voiture"],
+  [/\bassurances?\b|\bmutuelle\b/i, "assurance"],
+  [/\bloyer\b|quittance|avis d'[ée]ch[ée]ance/i, "loyer"],
+];
+const TVA_CARBURANT = /carburant|gazole|gasoil|diesel|\bessence\b|\bsp ?9[58]\b|\be10\b|\be85\b|sans plomb/i;
+// Un repas ou un café pris dans une gare, un aéroport ou le restaurant d'un hôtel reste un repas : sa TVA se déduit.
+const TVA_REPAS = /caf[ée]|\beaux?\b|boissons?|repas|restaurant|restauration|\bbar\b|sandwich|d[ée]jeuner|d[îi]ner|snack|pizza|sushi|\bmenu\b|viennoiserie/i;
+function tvaNatureNonRecup(ps) {
+  // Le ticket de carte bancaire d'un achat ne dit que le lieu du paiement : la facture qui l'accompagne décrit l'achat.
+  const ticket = (p) => /ticket\s*(cb|carte)|re[çc]u\s*(cb|carte)|facturette/i.test(String(p.objet || ""));
+  const desc = (ps || []).filter((p) => !ticket(p));
+  for (const p of desc.length ? desc : ps || []) {
+    const obj = String(p.objet || "");
+    if (/h[ôo]tel|\bnuit|h[ée]bergement|airbnb/i.test(obj)) return "hébergement";
+    if (TVA_REPAS.test(obj)) continue;
+    const n = TVA_NATURES.find((x) => x[0].test([p.emetteur, obj].filter(Boolean).join(" · "))); if (n) return n[1];
+  }
+  return "";
+}
+// Contrôle de la TVA des dépenses d'une année (date de paiement) : ce que la catégorie, l'écriture et le justificatif en disent.
+function tvaControle(annee) {
+  const r2 = (x) => Math.round(x * 100) / 100, G = { nonRecup: [], aRecuperer: [], lueAutreMontant: [], ecart: [], tvaSansPiece: [], etranger: [], sansTvaPiece: [], sansJustif: [] };
+  const parEcr = cdrCalcul().parEcr;
+  state.invoices.forEach((v) => {
+    if (v.direction !== "depense" || String(v.paymentDate || v.startDate || "").slice(0, 4) !== String(annee)) return;
+    const immo = invImmo(v); if (!immo && cdrNatureEcr(v) !== "charge") return;
+    const pc = parEcr[v.id]; if (pc && pc.length && pc.every((p) => p.exclu)) return;   // doublon écarté
+    const ttc = r2(invTTC(v)), rate = Number(v.vatRate) > 0, tvaEcr = rate ? r2(ttc - (v.amount || 0)) : 0, x = { v, ttc, tvaEcr };
+    if (!tvaRecuperable(v.categoryName)) { if (rate) G.nonRecup.push(x); return; }
+    const ps = tvaPiecesDe(v); if (ps === null) return;
+    if (!ps.length) { if (!rate && !v.noReceipt && !v.receiptUrl) G.sansJustif.push(x); return; }
+    if (ps.some((p) => p.ttc == null)) return;
+    x.ps = ps; x.ttcLu = r2(ps.reduce((t, p) => t + p.ttc, 0)); x.tvaLue = r2(ps.reduce((t, p) => t + (Number(p.tva) || 0), 0));
+    x.pays = (ps.find((p) => p.pays && p.pays !== "FR") || {}).pays || "";
+    // Taxi, hôtel, billet, location de voiture… lus sur le justificatif : rien à déduire, même dans une autre catégorie.
+    x.nature = tvaNatureNonRecup(ps);
+    if (x.nature) { if (rate) G.nonRecup.push(x); return; }
+    // Fournisseur étranger ou devise étrangère : pas de TVA française à déduire (TVA d'un autre pays, ou autoliquidation).
+    if (x.pays || ps.some((p) => (p.devise || "EUR") !== "EUR")) { if (rate) G.etranger.push(x); return; }
+    // Carburant d'une voiture de tourisme : 80 % de sa TVA se déduit ; le reste est une charge.
+    x.part = ps.every((p) => TVA_CARBURANT.test(String(p.objet || ""))) ? 0.8 : 1; x.tvaCible = r2(x.tvaLue * x.part);
+    const memeTTC = Math.abs(x.ttcLu - ttc) < 0.015;
+    if (x.tvaLue > 0) {
+      if (!rate) { x.applicable = memeTTC && x.tvaCible < ttc; (x.applicable ? G.aRecuperer : G.lueAutreMontant).push(x); }
+      else if (memeTTC && Math.abs(x.tvaCible - tvaEcr) > 0.02) G.ecart.push(x);
+    } else if (rate) G.tvaSansPiece.push(x); else G.sansTvaPiece.push(x);
+  });
+  Object.values(G).forEach((l) => l.sort((a, b) => String(a.v.paymentDate || a.v.startDate).localeCompare(String(b.v.paymentDate || b.v.startDate))));
+  return G;
+}
+// Aligne une écriture : TVA retirée (0), ou TVA lue sur son justificatif ; le TTC ne change jamais.
+function tvaAligner(x, mode) {
+  const v = state.invoices.find((y) => y.id === x.v.id); if (!v) return false;
+  const tva = mode === "lue" ? x.tvaCible : 0; if (!(tva >= 0 && tva < x.ttc)) return false;
+  const h = htEtTaux(x.ttc, tva); v.amount = h.amount; v.vatRate = h.vatRate; return true;
+}
+const TVA_GROUPES = [
+  ["aRecuperer", "TVA lue sur le justificatif, pas encore récupérée", "lue", "Récupérer", "Le justificatif montre de la TVA, du même montant TTC que l'écriture ; l'écriture n'en déduit pas."],
+  ["sansTvaPiece", "Justificatif sans TVA", "", "", "La catégorie récupère la TVA, mais le justificatif n'en montre pas : rien n'est déduit. Pour un ticket sans détail de TVA, demandez la facture au fournisseur."],
+  ["tvaSansPiece", "TVA déduite, absente du justificatif", "zero", "Retirer", "L'écriture déduit de la TVA que le justificatif ne montre pas."],
+  ["ecart", "TVA différente du justificatif", "lue", "Corriger", "L'écriture ne déduit pas la TVA lue sur le justificatif."],
+  ["lueAutreMontant", "TVA lue, montants différents", "", "", "Le justificatif relié ne porte pas le même montant TTC que l'écriture : vérifiez la pièce avant de récupérer sa TVA."],
+  ["etranger", "TVA facturée par un fournisseur étranger", "zero", "Retirer", "Un fournisseur établi hors de France facture une entreprise sans TVA française (autoliquidation) ; la TVA d'un autre pays ne se déduit pas sur la CA3. À confirmer avec votre expert-comptable avant de la retirer."],
+  ["nonRecup", "TVA déduite sur une dépense sans TVA récupérable", "zero", "Retirer", "Assurance, loyer, transport de personnes, hébergement, location de voiture : pas de TVA déductible. Si la dépense n'est pas de cette nature, changez plutôt sa catégorie."],
+  ["sansJustif", "Sans justificatif ni TVA", "", "", "Dépenses d'une catégorie qui récupère la TVA, sans justificatif : leur TVA est inconnue."],
+];
+let tvaCtrlOuverts = {};
+function tvaControleHtml(annee) {
+  const G = tvaControle(annee), r2 = (x) => Math.round(x * 100) / 100;
+  const nonRecupCats = state.categories.filter((c) => (c.nature || "charge") === "charge" && !tvaRecuperable(c.name)).map((c) => c.name).sort((a, b) => a.localeCompare(b, "fr"));
+  const ligne = (g, x, i) => {
+    const v = x.v, p = (x.ps || [])[0], lu = x.ps ? `justificatif : ${euros(x.ttcLu)} TTC${x.tvaLue ? ", TVA " + euros(x.tvaLue) : ", sans TVA"}${x.pays ? ` · ${esc(x.pays)}` : ""}` : "";
+    const action = g[2] && (g[0] !== "aRecuperer" || x.applicable) ? `<button class="btn ghost small" data-tvac="${g[0]}|${v.id}">${g[3]}${g[2] === "lue" ? " " + euros(x.tvaCible) : ""}</button>` : "";
+    return `<div class="cdr-rc-l tva-l"><span class="cdr-date">${esc(fmtDate(v.paymentDate || v.startDate))}</span><span class="cdr-rc-cat"><a href="#" data-open-invoice="${v.id}">${esc((p && p.emetteur) || v.title || "Dépense")}</a> · <span class="muted">${esc(v.categoryName || "à catégoriser")}${x.nature ? " · " + esc(x.nature) : ""}${x.part === 0.8 && g[2] === "lue" ? " · carburant : 80 % de la TVA" : ""}${x.tvaEcr ? " · TVA déduite " + euros(x.tvaEcr) : ""}${lu ? " · " + lu : ""}</span></span><span class="cdr-mt">${euros(x.ttc)}</span>${action}</div>`;
+  };
+  const blocs = TVA_GROUPES.filter((g) => G[g[0]].length).map((g) => {
+    const l = G[g[0]], k = g[0], ouvert = !!tvaCtrlOuverts[k];
+    const tot = g[2] === "lue" ? r2(l.filter((x) => g[0] !== "aRecuperer" || x.applicable).reduce((t, x) => t + x.tvaCible - x.tvaEcr, 0)) : g[2] === "zero" ? r2(l.reduce((t, x) => t + x.tvaEcr, 0)) : r2(l.reduce((t, x) => t + x.ttc, 0));
+    const nAct = g[2] ? l.filter((x) => g[0] !== "aRecuperer" || x.applicable).length : 0;
+    const chiffre = g[2] === "lue" ? `${euros(tot)} de TVA à récupérer` : g[2] === "zero" ? `${euros(tot)} de TVA à retirer` : `${euros(tot)} TTC`;
+    return `<div class="tva-g"><button type="button" class="cdr-ligne${ouvert ? " open" : ""}" data-tvac-ouvrir="${k}" aria-expanded="${ouvert}"><span class="cdr-chev">${icon("chevron")}</span><span class="cdr-nom">${esc(g[1])} <span class="muted cdr-n">${l.length}</span></span><span class="cdr-val">${chiffre}</span></button>
+      ${ouvert ? `<div class="tva-g-corps"><div class="muted" style="font-size:12px;margin:2px 0 6px">${esc(g[4])}</div>${nAct > 1 ? `<div style="margin-bottom:6px"><button class="btn small" data-tvac-tout="${k}">${g[3]} pour les ${nAct}</button></div>` : ""}<div class="cdr-rc-liste" style="max-height:none">${l.map((x, i) => ligne(g, x, i)).join("")}</div></div>` : ""}</div>`;
+  }).join("");
+  return `<div class="section-h">Contrôle de la TVA ${esc(String(annee))}</div><div class="card tva-ctrl">
+    <div class="muted" style="font-size:13px;margin-bottom:6px">Sans TVA récupérable : ${nonRecupCats.length ? nonRecupCats.map(esc).join(", ") : "aucune catégorie"}. Leur TVA n'est pas déduite et la charge compte le TTC. <a href="#" class="lien-action" data-tvac-cats>Régler par catégorie</a></div>
+    ${blocs || `<div style="padding:6px 0">Rien à signaler : chaque dépense justifiée compte la TVA de son justificatif.</div>`}</div>`;
+}
 // ---- TVA : collectée, déductible, à décaisser, par mois ou trimestre, régime des encaissements ou des débits ----
-let tvaPeriod = { year: thisYear(), mode: "trimestre", index: Math.floor(new Date().getMonth() / 3) + 1, regime: "encaissements" };
+let tvaPeriod ={ year: thisYear(), mode: "trimestre", index: Math.floor(new Date().getMonth() / 3) + 1, regime: "encaissements" };
 function tvaRange(p) {
   const y = p.year, pad = (n) => String(n).padStart(2, "0");
   if (p.mode === "mois") { const last = new Date(y, p.index, 0).getDate(); return { from: `${y}-${pad(p.index)}-01`, to: `${y}-${pad(p.index)}-${pad(last)}` }; }
@@ -5259,7 +5383,8 @@ function tvaCompute(p) {
   const { from, to } = tvaRange(p), inR = (d) => d >= from && d <= to;
   const enc = p.regime === "encaissements";
   const collectee = {}, rows = [];
-  let deductible = 0, baseDed = 0, sansTva = 0, sansTvaMontant = 0, dedImmo = 0, baseImmo = 0;
+  let deductible = 0, baseDed = 0, sansTva = 0, sansTvaMontant = 0, dedImmo = 0, baseImmo = 0, nonRecup = 0, nonRecupTva = 0, doublons = 0, doublonsTva = 0;
+  const parEcr = typeof cdrCalcul === "function" ? cdrCalcul().parEcr : {};
   state.invoices.forEach((v) => {
     // Un achat immobilisé est hors résultat, mais sa TVA reste déductible (CA3, ligne 19).
     const immo = invImmo(v);
@@ -5275,14 +5400,19 @@ function tvaCompute(p) {
     } else {
       const ok = enc ? (v.status === "payee" && inR(invPayDay(v))) : (v.status !== "aEmettre" && inR(invDay(v)));
       if (!ok) return;
+      // Dépense comptée deux fois (écartée du compte de résultat comme doublon) : sa TVA n'est déduite qu'une fois.
+      const pc = parEcr[v.id];
+      if (pc && pc.length && pc.every((x) => x.exclu)) { if (rate) { doublons++; doublonsTva += tva; } return; }
       if (!rate) { sansTva++; sansTvaMontant += base; return; }
+      // Catégorie sans TVA récupérable (assurance, loyer, transport de personnes…) : rien à déduire.
+      if (!tvaRecuperable(v.categoryName)) { nonRecup++; nonRecupTva += tva; return; }
       deductible += tva; baseDed += base;
       if (immo) { dedImmo += tva; baseImmo += base; }
       rows.push({ v, side: "deductible", base, tva, rate, immo });
     }
   });
   const totCollectee = Object.values(collectee).reduce((t, c) => t + c.tva, 0);
-  return { from, to, collectee: Object.values(collectee).sort((a, b) => b.rate - a.rate), totCollectee, deductible, baseDed, dedImmo, baseImmo, net: totCollectee - deductible, sansTva, sansTvaMontant, rows };
+  return { from, to, collectee: Object.values(collectee).sort((a, b) => b.rate - a.rate), totCollectee, deductible, baseDed, dedImmo, baseImmo, net: totCollectee - deductible, sansTva, sansTvaMontant, nonRecup, nonRecupTva, doublons, doublonsTva, rows };
 }
 function financeTVA() {
   const p = tvaPeriod, r = tvaCompute(p);
@@ -5300,14 +5430,17 @@ function financeTVA() {
   const detail = r.rows.length ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer;font-size:13px">Détail des ${r.rows.length} facture(s) retenue(s)</summary><div class="card" style="margin-top:8px;padding:6px 12px">${r.rows.sort((a, b) => (invPayDay(a.v) || "").localeCompare(invPayDay(b.v) || "")).map((x) => `<div class="inline" style="padding:4px 0;gap:10px;font-size:13px"><span class="muted" style="white-space:nowrap">${fmtDate(p.regime === "encaissements" ? invPayDay(x.v) : invDay(x.v))}</span><span class="grow"><a href="#" data-open-invoice="${x.v.id}">${esc(x.v.title || "Facture")}</a></span><span class="muted">${x.side === "collectee" ? "collectée" : "déductible"} ${x.rate} %</span><span style="white-space:nowrap">${euros(x.base)} HT</span><strong style="white-space:nowrap;min-width:90px;text-align:right">${euros(x.tva)}</strong></div>`).join("")}</div></details>` : "";
   return `${bar}
     <div class="card"><div style="font-weight:600;margin-bottom:6px">${esc(tvaLabel(p))} · du ${fmtDate(r.from)} au ${fmtDate(r.to)}</div>
-      <div class="muted" style="font-size:13px">${p.regime === "encaissements" ? "Régime des encaissements : la TVA est due sur les factures encaissées dans la période (prestations de services)." : "Régime des débits : la TVA est due sur les factures émises dans la période (ventes de biens)."} La TVA déductible est prise sur les dépenses ${p.regime === "encaissements" ? "payées" : "datées"} de la période dont le taux est renseigné.</div></div>
+      <div class="muted" style="font-size:13px">${p.regime === "encaissements" ? "Régime des encaissements : la TVA est due sur les factures encaissées dans la période (prestations de services)." : "Régime des débits : la TVA est due sur les factures émises dans la période (ventes de biens)."} La TVA déductible est prise sur les dépenses ${p.regime === "encaissements" ? "payées" : "datées"} de la période dont le taux est renseigné et dont la catégorie récupère la TVA.</div></div>
     <div class="section-h">TVA collectée</div><div class="card">${coll}<div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px"><strong class="grow">Total TVA collectée</strong><strong>${euros(r.totCollectee)}</strong></div></div>
     <div class="section-h">TVA déductible</div><div class="card">${r.dedImmo
       ? li("Base HT des immobilisations", r.baseImmo) + li("TVA déductible sur immobilisations", r.dedImmo, false, "19") + li("Base HT des autres biens et services", r.baseDed - r.baseImmo) + li("TVA déductible sur autres biens et services", r.deductible - r.dedImmo, false, "20") + `<div class="inline" style="padding:6px 0;border-top:1px solid var(--line);margin-top:6px"><strong class="grow">Total TVA déductible</strong><strong>${euros(r.deductible)}</strong></div>`
       : li("Base HT des achats et services", r.baseDed) + li("TVA déductible", r.deductible, true, "20")}
-      ${r.sansTva ? `<div class="muted" style="font-size:12px;margin-top:6px">${r.sansTva} dépense(s) pour ${euros(r.sansTvaMontant)} sans taux de TVA renseigné (importées du relevé) : ouvre-les et indique le taux pour récupérer leur TVA.</div>` : ""}</div>
+      ${r.sansTva ? `<div class="muted" style="font-size:12px;margin-top:6px">${r.sansTva} dépense${r.sansTva > 1 ? "s" : ""} pour ${euros(r.sansTvaMontant)} sans TVA déduite. Le contrôle ci-dessous dit, pour chacune, si son justificatif en montre.</div>` : ""}
+      ${r.nonRecup ? `<div class="muted" style="font-size:12px;margin-top:6px">${r.nonRecup} dépense${r.nonRecup > 1 ? "s" : ""} d'une catégorie sans TVA récupérable : ${euros(r.nonRecupTva)} de TVA saisie, non déduite.</div>` : ""}
+      ${r.doublons ? `<div class="muted" style="font-size:12px;margin-top:6px">${r.doublons} dépense${r.doublons > 1 ? "s" : ""} comptée${r.doublons > 1 ? "s" : ""} deux fois (voir le compte de résultat) : ${euros(r.doublonsTva)} de TVA non déduite une seconde fois.</div>` : ""}</div>
     <div class="card" style="margin-top:12px"><div class="inline"><strong class="grow">${netLabel} <span class="muted" style="font-size:12px">· CA3 ligne ${r.net >= 0 ? "28" : "25"}</span></strong><strong style="font-size:19px;color:${r.net >= 0 ? "#d23c3c" : "var(--positive)"}">${euros(Math.abs(r.net))}</strong></div>
-      <div class="muted" style="font-size:13px;margin-top:4px">À reporter sur impots.gouv, déclaration CA3 de la période. Les lignes indiquées sont celles du formulaire 3310-CA3.</div></div>${detail}`;
+      <div class="muted" style="font-size:13px;margin-top:4px">À reporter sur impots.gouv, déclaration CA3 de la période. Les lignes indiquées sont celles du formulaire 3310-CA3.</div></div>${detail}
+    ${tvaControleHtml(p.year)}`;
 }
 function reportTVA() {
   const p = tvaPeriod, r = tvaCompute(p);
@@ -5569,9 +5702,10 @@ function financeCategories() {
     const rows = arr.map((c) => {
       const natOpts = NATURES.map((n) => `<option value="${n.code}" ${n.code === (c.nature || "charge") ? "selected" : ""}>${n.label}</option>`).join("");
       const used = catUsage(c.name);
-      return `<div class="row" style="cursor:default;border-left-color:${nature === "produit" ? "var(--finance)" : nature === "bilan" ? "var(--line)" : "var(--alert)"}">
+      return `<div class="row cat-row" style="cursor:default;border-left-color:${nature === "produit" ? "var(--finance)" : nature === "bilan" ? "var(--line)" : "var(--alert)"}">
         <input class="grow" data-catfield="name" data-cat="${c.id}" data-old="${esc(c.name)}" value="${esc(c.name)}" placeholder="Nom de la catégorie"/>
         <select data-catfield="nature" data-cat="${c.id}" style="width:auto">${natOpts}</select>
+        ${nature === "charge" ? `<label class="cat-tva" title="Décochée : la TVA de ces dépenses n'est pas déduite, la charge compte le TTC (assurances, loyers, transport de personnes, hébergement…)."><input type="checkbox" data-catfield="tvaRecup" data-cat="${c.id}" ${tvaRecuperable(c.name) ? "checked" : ""}/><span>TVA récupérable</span></label>` : ""}
         <span class="muted" style="font-size:12px;white-space:nowrap">${used} fact.</span>
         <button class="btn ghost small" data-del-cat="${c.id}">✕</button></div>`;
     }).join("");
@@ -6795,7 +6929,9 @@ function txComptaCtx(f) {
   const erreur = !mode ? "Choisis le règlement." : !(ttc > 0) ? "Indique le montant TTC, en euros." : !jour(date) ? "Indique la date." : tva < 0 || tva >= ttc ? "La TVA récupérable doit rester inférieure au montant TTC."
     : !op && !soc ? "Choisis la société." : mode === "associe" && !asso ? "Choisis l'associé qui a payé." : immo && !(years >= 1 && years <= 50) ? "Indique une durée d'amortissement, de 1 à 50 ans." : immo && start && !jour(start) ? "Indique la date de mise en service." : "";
   const catC = state.categories.find((c) => c.name === cat), nature = catC && (catC.nature || normName(catC.name) === "TVA") ? catNature(catC) : (avoir ? "produit" : "charge");
-  return { f, fp, u, us, p, R, avoir, simple, devise, origine, eurLu, ops, modes, mode, op, sur: !!(choix && choix.sur), invOp, title, date, ttc, tva, tvaLue, cat, catProposee: o.cat == null && !invOp && !!catDef, soc, assos, asso, immo, years, start, erreur, nature, h: htEtTaux(ttc, tva) };
+  // Catégorie sans TVA récupérable : la TVA n'est ni proposée ni déduite, la charge est le TTC.
+  const nonRecup = !avoir && !!cat && nature === "charge" && !tvaRecuperable(cat), tvaF = nonRecup ? 0 : tva;
+  return { f, fp, u, us, p, R, avoir, simple, devise, origine, eurLu, ops, modes, mode, op, sur: !!(choix && choix.sur), invOp, title, date, ttc, tva: tvaF, tvaLue, nonRecup, cat, catProposee: o.cat == null && !invOp && !!catDef, soc, assos, asso, immo, years, start, erreur, nature, h: htEtTaux(ttc, tvaF) };
 }
 // Bas du formulaire, recalculé à chaque frappe : plan d'amortissement, résumé de l'écriture, bouton.
 function txComptaDyn(x) {
@@ -6822,7 +6958,7 @@ function txComptaHtml(f) {
     <label class="field"><span>Intitulé</span><input data-cf="title" value="${esc(x.title)}"/></label>
     <div class="compta-2"><label class="field"><span>Date</span><input type="date" data-cf="date" value="${esc(x.date || "")}" ${x.op ? "disabled" : ""}/></label>
       <label class="field"><span>Montant TTC (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="ttc" value="${x.ttc != null ? x.ttc : ""}" ${x.op ? "disabled" : ""}/></label></div>${origine}
-    ${x.avoir ? "" : `<div class="compta-2"><label class="field"><span>TVA récupérable (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="tva" value="${x.tva || ""}" placeholder="0"/></label>
+    ${x.avoir ? "" : x.nonRecup ? `<div class="muted compta-aide">Catégorie « ${esc(x.cat)} » : TVA non récupérable, la charge est le montant TTC.</div>` : `<div class="compta-2"><label class="field"><span>TVA récupérable (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="tva" value="${x.tva || ""}" placeholder="0"/></label>
       <div class="field"><span>Montant HT</span><div class="compta-val" data-cf-ht>${euros(x.h.amount)}</div></div></div>
     ${x.tvaLue != null && Math.abs(x.tvaLue - x.tva) > 0.004 ? `<button class="chip compta-chip" data-cf-tva="${x.tvaLue}">TVA lue sur la facture : ${euros(x.tvaLue)} · Récupérer</button>` : ""}`}
     <label class="field"><span>Catégorie</span><select data-cf="cat"><option value="">À catégoriser</option>${categoryOptions(x.cat)}</select></label>
@@ -6921,6 +7057,7 @@ function txLotPlan(lot, relier, fournisseur) {
 // TVA récupérable d'une facture du lot, pour un TTC donné : celle lue sur la facture (o.mode "lue", si o.tva), ou
 // celle que contient le TTC au taux choisi (o.mode "taux").
 function txLotTvaDe(x, ttc, o) {
+  if (o.cat && cdrNatCat(o.cat) !== "produit" && !tvaRecuperable(o.cat)) return 0;   // catégorie sans TVA récupérable
   if (o.mode === "lue") return o.tva && x.p && x.p.tva > 0 && x.p.tva < x.p.ttc && Math.abs(ttc - x.p.ttc) < 0.005 ? Math.round(x.p.tva * 100) / 100 : 0;
   const h = htAuTaux(ttc, Number(o.taux) || 0); return Math.round((ttc - h.amount) * 100) / 100;
 }
@@ -7034,7 +7171,7 @@ function wireCompta(box) {
   const dyn = () => { const x = txComptaCtx(f), d = box.querySelector("[data-cf-dyn]"), h = box.querySelector("[data-cf-ht]"), st = box.querySelector('[data-cf="start"]');
     if (h) h.textContent = euros(x.h.amount); if (st && txCompta.o.start == null && !x.start) st.value = x.date || ""; if (d) { d.innerHTML = txComptaDyn(x); ok(); } };
   box.querySelectorAll("[data-cf]").forEach((el) => {
-    const k = el.dataset.cf, h = () => { txComptaCtx(f); txCompta.o[k] = el.value; if (k === "mode") tout(); else dyn(); };
+    const k = el.dataset.cf, h = () => { txComptaCtx(f); txCompta.o[k] = el.value; if (k === "mode" || k === "cat") tout(); else dyn(); };
     el.addEventListener(el.tagName === "SELECT" ? "change" : "input", h);
   });
   box.querySelectorAll("[data-cf-immo]").forEach((b) => b.onclick = () => { txComptaCtx(f); txCompta.o.immo = b.dataset.cfImmo === "1"; tout(); });
@@ -7146,9 +7283,11 @@ function ouvrirEcheancier(op0) {
   const lire = async () => {
     const ids = [...new Set(String($("[data-ech-liens]").value || "").split(/[\s,;]+/).map((u) => driveIdOf(u) || (/^[A-Za-z0-9_-]{25,}$/.test(u) ? u : "")).filter(Boolean))];
     if (!ids.length) { $("[data-ech-etat]").textContent = "Collez au moins un lien du Drive."; return; }
+    const seq = (st.seq = (st.seq || 0) + 1);
     st.lecture = true; $("[data-ech-etat]").textContent = "Lecture…"; peindre();
-    st.fichiers = await Promise.all(ids.map(echeancierLire));
-    if (!document.querySelector("[data-ech-liens]")) return;   // fenêtre fermée pendant la lecture
+    const fichiers = await Promise.all(ids.map(echeancierLire));
+    if (seq !== st.seq || ok !== document.querySelector("[data-ech-ok]")) return;   // relue entre-temps, ou fenêtre fermée : seule la dernière lecture compte
+    st.fichiers = fichiers;
     const lignes = []; st.fichiers.forEach((f) => (f.lignes || []).forEach((l) => lignes.push(Object.assign({ fichier: f }, l))));
     st.plan = echeancierPlan(lignes, op0); st.lecture = false;
     const lus = st.fichiers.filter((f) => !f.erreur);
@@ -9106,6 +9245,20 @@ function wire() {
   const pm = c.querySelector("[data-period-month]"); if (pm) pm.onchange = () => { cdrPeriod.month = Number(pm.value) || 0; render(); };
   c.querySelectorAll("[data-tva]").forEach((el) => el.onchange = () => { const k = el.dataset.tva; tvaPeriod[k] = k === "mode" || k === "regime" ? el.value : Number(el.value); if (k === "mode") tvaPeriod.index = el.value === "mois" ? new Date().getMonth() + 1 : Math.floor(new Date().getMonth() / 3) + 1; render(); });
   c.querySelectorAll("[data-export-tva]").forEach((b) => b.onclick = () => printReport("choice - TVA " + tvaLabel(tvaPeriod), "TVA · " + tvaLabel(tvaPeriod), reportTVA()));
+  // Contrôle de la TVA : ouvrir un groupe, aligner une écriture ou tout le groupe, régler les catégories.
+  c.querySelectorAll("[data-tvac-ouvrir]").forEach((b) => b.onclick = () => { const k = b.dataset.tvacOuvrir; tvaCtrlOuverts[k] = !tvaCtrlOuverts[k]; render(); });
+  c.querySelectorAll("[data-tvac]").forEach((b) => b.onclick = () => {
+    const [k, id] = b.dataset.tvac.split("|"), g = TVA_GROUPES.find((x) => x[0] === k), x = g && (tvaControle(tvaPeriod.year)[k] || []).find((y) => y.v.id === id);
+    if (x && tvaAligner(x, g[2])) { save(); render(); toast(g[2] === "lue" ? `TVA de ${euros(x.tvaCible)} récupérée ✓` : "TVA retirée : la dépense compte son TTC ✓"); }
+  });
+  c.querySelectorAll("[data-tvac-tout]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.tvacTout, g = TVA_GROUPES.find((x) => x[0] === k); if (!g) return;
+    const l = (tvaControle(tvaPeriod.year)[k] || []).filter((x) => k !== "aRecuperer" || x.applicable);
+    if (!l.length || !confirm(g[2] === "lue" ? `Prendre la TVA lue sur le justificatif pour ${l.length} dépenses ? Leur montant TTC ne change pas.` : `Retirer la TVA de ${l.length} dépenses ? Leur montant TTC ne change pas.`)) return;
+    let n = 0; l.forEach((x) => { if (tvaAligner(x, g[2])) n++; });
+    save(); render(); toast(`${n} écriture${n > 1 ? "s" : ""} alignée${n > 1 ? "s" : ""} ✓`);
+  });
+  c.querySelectorAll("[data-tvac-cats]").forEach((a) => a.onclick = (e) => { e.preventDefault(); financeTab = "categories"; render(); window.scrollTo(0, 0); });
   c.querySelectorAll("[data-pay-sel]").forEach((el) => el.onchange = () => { paySel[el.dataset.paySel] = el.checked; render(); });
   const sa = c.querySelector("[data-sepa-acc]"); if (sa) sa.onchange = () => { sepaAccount = sa.value; };
   c.querySelectorAll("[data-pay-done]").forEach((b) => b.onclick = () => { const v = state.invoices.find((x) => x.id === b.dataset.payDone); if (!v) return; v.status = "payee"; v.paymentDate = todayISO(); if (!v.accountId && sepaAccount) v.accountId = sepaAccount; delete paySel[v.id]; save(); render(); });
@@ -9168,7 +9321,8 @@ function wire() {
         const oldName = el.dataset.old, newName = el.value.trim();
         if (newName && newName !== oldName) state.invoices.forEach((v) => { if (v.categoryName === oldName) v.categoryName = newName; });
         cat.name = newName; el.dataset.old = newName; save();
-      } else { cat.nature = el.value; save(); render(); }
+      } else if (field === "tvaRecup") { cat.tvaRecup = el.checked; save(); render(); }
+      else { cat.nature = el.value; save(); render(); }
     };
     el.addEventListener("change", h); el.addEventListener("blur", h);
   });
