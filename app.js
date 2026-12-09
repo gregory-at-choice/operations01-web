@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v179";
+const APP_VERSION = "v180";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5938,6 +5938,26 @@ function markClientInvoicePaid(v, op) {
   v.status = "payee"; v.paymentDate = op.date; v.bankOpId = op.id; v.bankCompte = op._compte || v.bankCompte; v.bankDetail = (op.detail || "").slice(0, 200); v.payMode = "compte";
   const cid = state.bankMap[op._compte]; if (!v.accountId && cid) { const acc = companyAccounts(cid)[0]; if (acc) v.accountId = acc.id; }
 }
+// Facture fournisseur comptabilisée « à payer » que ce débit règle : même TTC au centime, nom du fournisseur (lu
+// sur la pièce) dans le libellé, débit pas plus d'un mois avant la facture ; la plus ancienne d'abord. Le virement
+// règle la facture déjà comptée : il ne fait pas une seconde charge.
+function fournisseurLu(v) { const q = (banqueStore && banqueStore.qualifs) || {}, l = v.bankFactureId ? q[v.bankFactureId] : null; return (l && l.emetteur) || ""; }
+function nomDansLibelle(nom, op) {
+  const n = normName(nom), hay = " " + normName(bankHaystack(op)) + " ";
+  if (n.length >= 5 && hay.indexOf(" " + n + " ") > -1) return true;
+  return n.split(" ").some((w) => w.length >= 5 && !/^(FACTURE|INVOICE|SERVICES?|FRANCE|GROUPE|SOCIETE|COMPANY)$/.test(w) && hay.indexOf(" " + w + " ") > -1);
+}
+function supplierInvoiceForOp(op) {
+  if (!(op.montant < 0) || !op.date) return null;
+  const amt = Math.abs(op.montant);
+  return state.invoices.filter((v) => v.direction === "depense" && v.status === "aPayer" && !v.bankOpId && !v.provisoire && Math.abs(invTTC(v) - amt) < 0.005
+    && (!v.startDate || (new Date(op.date) - new Date(v.startDate)) / 86400000 >= -31) && nomDansLibelle(fournisseurLu(v), op))
+    .sort((a, b) => String(a.startDate || "").localeCompare(String(b.startDate || "")) || String(a.reference || "").localeCompare(String(b.reference || ""), "fr", { numeric: true }))[0] || null;
+}
+function markSupplierPaid(v, op) {
+  v.status = "payee"; v.paymentDate = op.date; v.bankOpId = op.id; v.bankCompte = op._compte || v.bankCompte; v.bankDetail = (op.detail || "").slice(0, 200); v.payMode = "compte";
+  const cid = state.bankMap[op._compte]; if (!v.accountId && cid) { const acc = companyAccounts(cid)[0]; if (acc) v.accountId = acc.id; }
+}
 function importClientFacture(f) {
   const c = f.client, num = c.numero, cid = clientCompanyId();
   let v = clientInvoiceByNumber(num), created = false;
@@ -6032,6 +6052,8 @@ function importAlerte(a) {
   if (!cid) return null;
   const acc = companyAccounts(cid)[0];
   const op = { nature: a.sens === "credit" ? "VIR RECU" : /carte|paiement/i.test(a.sujet + " " + a.texte) ? "CARTE" : "PRELEVEMENT", detail: a.libelle, tiers: a.libelle, montant: alertSigned(a), _compte: compte, _titulaire: "" };
+  // Paiement d'une facture fournisseur déjà comptée « à payer » : pas d'écriture provisoire, le relevé la réglera.
+  if (supplierInvoiceForOp(Object.assign({ date: a.date }, op))) return null;
   const rule = bankRuleFor(op), mt = htAuTaux(Math.abs(op.montant), rule.vatRate);
   if (rule.categoryName) ensureCategory(rule.categoryName, rule.nature || (op.montant >= 0 ? "produit" : "charge"));
   const v = { id: uid(), title: bankOpLabel(op), reference: "", direction: op.montant >= 0 ? "recette" : "depense", status: "payee",
@@ -6071,6 +6093,10 @@ function importReleve(r) {
       const v = clientInvoiceForOp(full);
       if (v) { markClientInvoicePaid(v, full); added++; return; }
     }
+    // Débit qui règle une facture fournisseur déjà comptée « à payer » : elle devient payée (l'écriture provisoire
+    // d'une alerte qui l'annonçait n'a plus lieu d'être).
+    const sup = supplierInvoiceForOp(full);
+    if (sup) { const pv = provisionalFor(op, r.compte); if (pv) state.invoices = state.invoices.filter((x) => x !== pv); markSupplierPaid(sup, full); added++; return; }
     const prov = provisionalFor(op, r.compte);
     if (prov) {   // l'alerte l'avait annoncée : on rattache l'écriture provisoire à l'opération réelle
       prov.bankOpId = op.id; prov.provisoire = false; prov.bankCompte = r.compte; prov.paymentDate = op.date; prov.startDate = op.date;
@@ -6762,7 +6788,9 @@ function txComptaHtml(f) {
     : "Pièce pas encore lue : le montant et la date viennent du nom et du texte du fichier, vérifie-les.";
   const cv = u && u.conversion && x.devise !== "EUR" ? u.conversion : null;
   const origine = x.devise !== "EUR" && x.origine != null ? `<div class="muted compta-aide">Montant d'origine : ${esc(rapMontant(x.origine, x.devise))}${x.op ? "" : cv && o.ttc == null ? `, converti au cours de la BCE${cv.dateTaux ? " du " + esc(fmtDate(cv.dateTaux)) : ""} (1 € = ${esc(String(cv.taux).replace(".", ","))} ${esc(x.devise)})` : ""}.${x.op ? "" : " Si tu connais le montant réellement débité en euros, saisis-le."}</div>` : "";
-  return `<div class="section-h" style="margin-top:6px">Comptabiliser</div>${achats}<div class="compta-note">${esc(note)}</div>
+  const lot = x.p ? txLot(f) : [], dansLot = lot.length >= 2 && lot.some((l) => l.f.fileId === f.fileId);
+  const lotHtml = dansLot ? `<div class="compta-lot"><span>${lot.length} factures de ${esc(lot[0].p.emetteur)} attendent leur écriture.</span><button class="btn secondary small" data-cf-lot>Les comptabiliser ensemble…</button></div>` : "";
+  return `<div class="section-h" style="margin-top:6px">Comptabiliser</div>${lotHtml}${achats}<div class="compta-note">${esc(note)}</div>
     <label class="field"><span>Intitulé</span><input data-cf="title" value="${esc(x.title)}"/></label>
     <div class="compta-2"><label class="field"><span>Date</span><input type="date" data-cf="date" value="${esc(x.date || "")}" ${x.op ? "disabled" : ""}/></label>
       <label class="field"><span>Montant TTC (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-cf="ttc" value="${x.ttc != null ? x.ttc : ""}" ${x.op ? "disabled" : ""}/></label></div>${origine}
@@ -6815,8 +6843,116 @@ function txComptabiliser(f) {
   save();
   return inv;
 }
+// ---- Comptabiliser ensemble les factures d'un même fournisseur ----
+// Factures du même émetteur, lues (montant, TVA, date en euros), sans transaction ni écriture : une même catégorie,
+// la TVA lue récupérée si la case reste cochée, une écriture « à payer » par facture, que le virement du relevé
+// réglera ensuite (même TTC, nom du fournisseur) sans compter une seconde charge. Un débit que le rapprochement tient
+// pour certain est relié d'office. Les virements du fournisseur déjà sur les relevés, du même montant et de la même
+// année, ne sont reliés que sur demande, dans l'ordre (la plus ancienne facture au plus ancien virement) : la date
+// du paiement fixe la période de TVA de la facture.
+function txLot(f) {
+  const R = typeof rapCalcul === "function" ? rapCalcul() : null, p0 = R && R.P ? R.P[f.fileId] : null;
+  if (!p0 || !p0.emetteur) return [];
+  const n = normName(p0.emetteur);
+  const lisible = (p) => p && p.justificatif && p.sens === "achat" && p.nature !== "avoir" && p.devise === "EUR" && p.ttc > 0 && /^\d{4}-\d{2}-\d{2}$/.test(String(p.date || "")) && normName(p.emetteur || "") === n;
+  return txFacturesSansTransaction(txExercice()).map((g) => ({ f: g, p: R.P[g.fileId], us: txATraiter(g.fileId) }))
+    .filter((x) => lisible(x.p) && !R.P[x.f.fileId + "#2"] && x.us.length === 1 && x.us[0].statut !== "cca" && (x.us[0].fichiers || []).length <= 1)
+    .map((x) => ({ f: x.f, p: x.p, u: x.us[0] }))
+    .sort((a, b) => String(a.p.date).localeCompare(String(b.p.date)) || String(a.p.numero || "").localeCompare(String(b.p.numero || ""), "fr", { numeric: true }));
+}
+// Règlement de chaque facture du lot : débit certain, virement proposé (relié si `relier`), sinon à payer.
+function txLotPlan(lot, relier) {
+  const R = rapCalcul(), pris = new Set();
+  const plan = lot.map((x) => { const op = x.u && x.u.statut === "certain" && x.u.opId ? R.O[x.u.opId] || null : null; if (op) pris.add(op.id); return { x, op, sur: !!op, propose: null }; });
+  const sansPiece = (o) => { const v = invoiceOfOp(o.id); return !(v && (v.bankFactureId || v.receiptUrl)); };
+  const libres = banqueOps().filter((o) => o.montant < 0 && !pris.has(o.id) && txStateOf(o) !== "ignoree" && sansPiece(o) && nomDansLibelle(lot[0].p.emetteur, o))
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  plan.forEach((l) => {
+    if (l.op) return;
+    const i = libres.findIndex((o) => Math.abs(Math.abs(o.montant) - l.x.p.ttc) < 0.005 && String(o.date).slice(0, 4) === String(l.x.p.date).slice(0, 4));
+    if (i < 0) return;
+    l.propose = libres.splice(i, 1)[0]; if (relier) l.op = l.propose;
+  });
+  return plan;
+}
+const txLotTva = (p, oui) => (oui && p.tva > 0 && p.tva < p.ttc ? Math.round(p.tva * 100) / 100 : 0);
+const txLotTitre = (p) => (p.emetteur + (p.objet ? " — " + String(p.objet).slice(0, 60) : "") + (p.numero ? " (" + p.numero + ")" : "")).trim();
+// Crée les écritures du lot. o : { cat, tva (récupérer la TVA lue), relier, soc }. Renvoie { n, payees }.
+function txLotComptabiliser(lot, o) {
+  const R = rapCalcul(), plan = txLotPlan(lot, o.relier);
+  let n = 0, payees = 0;
+  // Les débits d'abord : importer une opération ne doit pas régler l'une des écritures « à payer » créées ici.
+  plan.filter((l) => l.op).concat(plan.filter((l) => !l.op)).forEach((l) => {
+    const { f, p, u } = l.x, tva = txLotTva(p, o.tva);
+    let inv;
+    if (l.op) {
+      if (u) { if (!rapAppliquer(R, u, l.sur ? null : l.op.id)) return; }
+      else { const i0 = txImportOp(l.op); if (!i0 || (i0.bankFactureId && i0.bankFactureId !== f.fileId)) return; i0.receiptUrl = f.url; i0.bankFactureId = f.fileId; i0.noReceipt = false; }
+      inv = invoiceOfOp(l.op.id); if (!inv) return;
+      const h = htEtTaux(Math.abs(l.op.montant), tva); inv.amount = h.amount; inv.vatRate = h.vatRate;
+      payees++;
+    } else {
+      const h = htEtTaux(p.ttc, tva);
+      inv = { id: uid(), title: "", reference: p.numero || "", direction: "depense", status: "aPayer", amount: h.amount, vatRate: h.vatRate, startDate: p.date, hasDueDate: false, dueDate: "", paymentDate: "",
+        companyId: o.soc, contactId: null, categoryName: "", payMode: "compte", accountId: null, associateId: null, receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
+      const pieces = u ? rapPiecesDe(R, [u]) : null; if (pieces) inv.bankPieceIds = pieces;
+      state.invoices.push(inv);
+    }
+    inv.title = txLotTitre(p); inv.categoryName = o.cat; if (p.numero) inv.reference = p.numero;
+    n++;
+  });
+  return { n, payees };
+}
+function ouvrirLot(f) {
+  const lot = txLot(f); if (lot.length < 2) return;
+  const em = lot[0].p.emetteur, an = String(lot[0].p.date).slice(0, 4);
+  const tvaLue = lot.every((x) => x.p.tva > 0 && x.p.tva < x.p.ttc);
+  const catDef = (txCompta && txCompta.fileId === f.fileId && txCompta.o.cat) || txCategorieDe(em) || "";
+  const st = { tva: tvaLue && lot.every((x) => x.p.confiance !== "basse"), relier: false };
+  const proposes = txLotPlan(lot, false).filter((l) => l.propose);
+  const cents = (x) => Math.round(x * 100);
+  const totTva = lot.reduce((t, x) => t + cents(txLotTva(x.p, true)), 0) / 100;
+  const datesVir = proposes.map((l) => fmtDate(l.propose.date)).join(", ");
+  showModal(`<div class="modal-head"><strong class="grow">Comptabiliser ${lot.length} factures de ${esc(em)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Une écriture par facture, dans la même catégorie. Une facture reste à payer jusqu'au virement qui la règle : à l'import du relevé, il la marque payée, sans compter une seconde charge.</div>
+    <label class="field"><span>Catégorie</span><select data-lot-cat><option value="">— Choisir —</option>${categoryOptions(state.categories.some((c) => c.name === catDef) ? catDef : "")}<option value="__nouvelle">Nouvelle catégorie…</option></select></label>
+    <label class="field" data-lot-neuve hidden><span>Nom de la nouvelle catégorie</span><input data-lot-nom autocomplete="off"/></label>
+    ${tvaLue ? `<label class="cdr-rc-regle"><input type="checkbox" data-lot-tva ${st.tva ? "checked" : ""}/><span>Récupérer la TVA lue sur les factures : <strong>${euros(totTva)}</strong></span></label>` : ""}
+    ${proposes.length ? `<label class="cdr-rc-regle"><input type="checkbox" data-lot-relier/><span>${proposes.length === 1 ? `Un virement du même montant à ${esc(em)} est déjà sur les relevés (${esc(datesVir)}) : le relier à la plus ancienne facture.` : `${proposes.length} virements du même montant à ${esc(em)} sont déjà sur les relevés (${esc(datesVir)}) : les relier aux ${proposes.length} plus anciennes factures.`} <span class="muted">Leur TVA comptera alors dans la période de ces virements.</span></span></label>` : ""}
+    <details class="cdr-rc-ops"><summary>Les ${lot.length} factures</summary><div class="cdr-rc-liste" data-lot-liste></div></details>
+    <div class="cdr-rc-res" data-lot-res></div>
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-lot-annuler>Annuler</button><button class="btn" data-lot-ok>Comptabiliser</button></div>`);
+  const $ = (s) => document.querySelector(s), sel = $("[data-lot-cat]"), neuve = $("[data-lot-neuve]"), nom = $("[data-lot-nom]"), ok = $("[data-lot-ok]");
+  const cat = () => (sel.value === "__nouvelle" ? nom.value.trim() : sel.value);
+  const maj = () => {
+    neuve.hidden = sel.value !== "__nouvelle";
+    const plan = txLotPlan(lot, st.relier), c = cat(), catC = state.categories.find((x) => x.name === c), nat = catC ? catNature(catC) : "charge";
+    let ht = 0, tva = 0, dus = 0, nDus = 0;
+    plan.forEach((l) => { const t = txLotTva(l.x.p, st.tva), ttc = l.op ? Math.abs(l.op.montant) : l.x.p.ttc, h = htEtTaux(ttc, t); ht += cents(h.amount); tva += cents(t); if (!l.op) { dus += cents(ttc); nDus++; } });
+    $("[data-lot-liste]").innerHTML = plan.map((l) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(l.x.p.date))}</span><span class="cdr-rc-cat">${esc(l.x.p.numero || l.x.f.nom || "Facture")} · ${l.op ? `réglée le ${esc(fmtDate(l.op.date))}` : "à payer"}</span><span class="cdr-mt">${euros(l.x.p.ttc)}</span></div>`).join("");
+    const nPay = plan.length - nDus;
+    $("[data-lot-res]").textContent = !c ? "Choisissez la catégorie." : `${nat === "bilan" ? "Hors résultat" : (nat === "produit" ? "Produits " : "Charges ") + an} : ${euros(ht / 100)} HT${tva ? " · TVA récupérable " + euros(tva / 100) : ""}${nPay ? ` · ${nPay} réglée${nPay > 1 ? "s" : ""} par le relevé` : ""}${nDus ? ` · ${nDus} à payer : ${euros(dus / 100)}` : ""}.`;
+    ok.disabled = !c;
+  };
+  sel.onchange = () => { maj(); if (sel.value === "__nouvelle") nom.focus(); };
+  nom.oninput = maj;
+  const ct = $("[data-lot-tva]"); if (ct) ct.onchange = () => { st.tva = ct.checked; maj(); };
+  const cr = $("[data-lot-relier]"); if (cr) cr.onchange = () => { st.relier = cr.checked; maj(); };
+  document.querySelectorAll("[data-modal-close], [data-lot-annuler]").forEach((b) => (b.onclick = closeModal));
+  ok.onclick = () => {
+    const c = cat(); if (!c) return;
+    if (!state.categories.some((x) => x.name === c)) ensureCategory(c, "charge");
+    const soc = rapSociete() || (state.companies[0] ? state.companies[0].id : null);
+    const r = txLotComptabiliser(txLot(f), { cat: c, tva: st.tva, relier: st.relier, soc });
+    if (!r.n) { toast("Rien n'a été comptabilisé."); return; }
+    save(); closeModal(); txCompta = null; txOpen = null; render();
+    toast(`${r.n} facture${r.n > 1 ? "s" : ""} comptabilisée${r.n > 1 ? "s" : ""} dans « ${c} » ✓`);
+  };
+  maj();
+}
 function wireCompta(box) {
   const f = banqueFactures().find((z) => z.fileId === box.dataset.compta); if (!f) return;
+  const lotB = box.querySelector("[data-cf-lot]"); if (lotB) lotB.onclick = () => ouvrirLot(f);
   const tout = () => { box.innerHTML = txComptaHtml(f); wireCompta(box); };
   const ok = () => { const b = box.querySelector("[data-cf-ok]"); if (b) b.onclick = () => {
     const x = txComptaCtx(f), inv = txComptabiliser(f); if (!inv) return;
