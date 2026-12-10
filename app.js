@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v185";
+const APP_VERSION = "v186";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -7558,7 +7558,10 @@ function ouvrirCorrections(c) {
 async function correctionsLire(texte) {
   const c = correctionsDecoder(texte);
   if (!c) { toast("Ce lien ou ce code de corrections n'est pas lisible."); return false; }
-  if (!banqueStore) { toast("Lecture des relevés…"); await loadBanque(true); }
+  // Relevés et factures toujours relus : le Drive a pu lire de nouveaux PDF depuis l'ouverture de l'app.
+  toast("Lecture des relevés et des factures du Drive…");
+  for (let i = 0; banqueLoading && i < 150; i++) await new Promise((r) => setTimeout(r, 200));
+  await loadBanque(true);
   if (!banqueStore) { toast("Les relevés ne sont pas lisibles pour l'instant : réessayez une fois le Drive connecté."); return false; }
   ouvrirCorrections(c); return true;
 }
@@ -7571,12 +7574,15 @@ function ouvrirCorrectionsSaisie() {
   document.querySelector("[data-corr-lire]").onclick = async () => { const t = document.querySelector("[data-corr-texte]").value; closeModal(); await correctionsLire(t); };
 }
 // Lien ouvert : le code est mis de côté (et retiré de l'adresse), la page du compte de résultat le propose.
-(function correctionsDuLien() {
+// Aussi quand l'app est déjà ouverte : seule l'adresse change alors, sans rechargement de la page.
+function correctionsDuLien() {
   const h = String(location.hash || ""); if (h.indexOf("corrections=") < 0) return;
   correctionsEnAttente = h;
   try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
   setTimeout(() => { try { go("finances"); financeTab = "cdr"; render(); } catch (e) {} }, 0);
-})();
+}
+correctionsDuLien();
+window.addEventListener("hashchange", correctionsDuLien);
 function txDrawerHtml() {
   if (String(txOpen).indexOf("f:") === 0) {
     const f = banqueFactures().find((x) => x.fileId === txOpen.slice(2)); if (!f) return "";

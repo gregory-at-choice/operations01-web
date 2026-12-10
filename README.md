@@ -340,6 +340,11 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Lien de corrections ouvert dans l'app déjà ouverte (v186)
+
+- Un lien « …#corrections=CODE » ouvert alors que l'app tourne déjà (seule l'adresse change, la page n'est pas rechargée) est pris en compte : le compte de résultat propose les corrections, comme après un chargement.
+- À la lecture d'un lien ou d'un code, l'app relit toujours les relevés et les factures du Drive (operations01-banque.json) avant d'afficher la fenêtre. Une facture que la lecture horaire du Drive a vue depuis l'ouverture de l'app n'est donc plus « introuvable ». Si le Drive ne répond pas, la dernière lecture sert.
+
 ## Corrections par lien : achats payés par l'associé, doublons hors relevé, TVA (v185)
 
 Le lien de corrections sait aussi :
