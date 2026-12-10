@@ -340,6 +340,19 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Corrections par lien : achats payés par l'associé, doublons hors relevé, TVA (v185)
+
+Le lien de corrections sait aussi :
+- **comptabiliser une facture payée par l'associé** : `a[8] = "associe"`, `a[9]` = date du paiement. L'écriture est payée, en compte courant d'associé, à la date du paiement ; la charge garde sa propre date (`a[2]`), qui peut tomber sur l'exercice suivant (un billet payé en décembre pour un vol d'avril). Sans associé enregistré, la facture reste de côté.
+- **réunir deux saisies hors relevé du même achat** : `d: [[écriture retirée, écriture gardée]]`. Les deux doivent avoir le même sens, le même mode de paiement (et le même associé), le même TTC au centime, à une semaine au plus. La pièce de la saisie retirée rejoint l'écriture gardée ; le compte courant et les charges ne comptent l'achat qu'une fois.
+- **fixer la TVA d'une écriture justifiée** : `tv: [[opId ou écriture, TVA]]`. Le TTC ne change pas ; une écriture sans justificatif, une recette ou une TVA supérieure au montant restent de côté. La fenêtre montre la TVA avant et après, avec la catégorie d'arrivée si le même lien reclasse l'écriture.
+
+- **régler la case « TVA récupérable » d'une catégorie** : `ct: [[catégorie, 1 ou 0]]`, appliqué avant les factures et la TVA du même lot. Une TVA sur une écriture dont la catégorie, après le lot, ne la récupère pas reste de côté.
+
+Les règles d'un même motif pour les débits et les crédits s'affichent une fois. Les catégories dont le nom évoque une voiture ou un véhicule sont sans TVA récupérable par défaut (entretien et réparation d'une voiture de tourisme). Cochée expressément, la case l'emporte sur la nature « location » ou « entretien de voiture » lue sur le justificatif : le contrôle de la TVA ne signale plus ces écritures.
+
+Les lignes de factures de la fenêtre montrent l'objet suivi du numéro.
+
 ## Corrections par lien : factures d'achat comptabilisées (v184)
 
 Le lien de corrections (« …#corrections=CODE », ou le code collé dans Compte de résultat → « Corrections… ») peut aussi comptabiliser des factures d'achat du Drive qui n'ont pas encore d'écriture : pour chacune, sa date, son TTC et sa TVA lus sur la facture, le fournisseur, la catégorie, et éventuellement le débit du relevé qui la règle.

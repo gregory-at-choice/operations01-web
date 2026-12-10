@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v184";
+const APP_VERSION = "v185";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5250,7 +5250,8 @@ function plChart(y) {
 // Certaines dépenses n'ouvrent pas droit à déduction : assurances (exonérées), loyers sans TVA, transport de personnes
 // (avion, train, taxi), hébergement, intérêts et emprunts, dons, impôts et taxes, salaires. Réglable par catégorie
 // (Finances → Catégories) ; à défaut, d'après le nom. Une telle dépense compte pour son TTC et sa TVA n'est pas déduite.
-const TVA_NON_RECUP_RE = /assurance|loyer|locaux|avion|a[ée]rien|train|taxi|vtc|h[ôo]tel|h[ée]bergement|int[ée]r[êe]ts|emprunt|\bdons?\b|m[ée]c[ée]nat|imp[ôo]ts?\b|\btaxes?\b|salaire|cotisations? sociales|urssaf|amende/i;
+// Entretien, réparation et location d'une voiture de tourisme : TVA non déductible (pour un utilitaire, cocher la case).
+const TVA_NON_RECUP_RE = /assurance|loyer|locaux|avion|a[ée]rien|train|taxi|vtc|h[ôo]tel|h[ée]bergement|int[ée]r[êe]ts|emprunt|\bdons?\b|m[ée]c[ée]nat|imp[ôo]ts?\b|\btaxes?\b|salaire|cotisations? sociales|urssaf|amende|v[ée]hicule|voiture|automobile/i;
 const tvaRecupDefaut = (nom) => !TVA_NON_RECUP_RE.test(String(nom || ""));
 function tvaRecuperable(nom) {
   if (!nom) return true;
@@ -5319,6 +5320,7 @@ function tvaControle(annee) {
     x.pays = (ps.find((p) => p.pays && p.pays !== "FR") || {}).pays || "";
     // Taxi, hôtel, billet, location de voiture… lus sur le justificatif : rien à déduire, même dans une autre catégorie.
     x.nature = tvaNatureNonRecup(ps);
+    if (x.nature && tvaVoitureAdmise(v, x.nature)) x.nature = "";
     if (x.nature) { if (rate) G.nonRecup.push(x); return; }
     // Fournisseur étranger ou devise étrangère : pas de TVA française à déduire (TVA d'un autre pays, ou autoliquidation).
     if (x.pays || ps.some((p) => (p.devise || "EUR") !== "EUR")) { if (rate) G.etranger.push(x); return; }
@@ -7063,7 +7065,8 @@ function txLotTvaDe(x, ttc, o) {
 }
 const txLotTitre = (x, four) => (four + (x.p && x.p.objet ? " — " + String(x.p.objet).slice(0, 60) : "") + (x.numero ? " (" + x.numero + ")" : "")).trim();
 // Écriture d'une facture d'achat du Drive (élément x d'un lot) : réglée par le débit `op` du relevé (`sur` : celui que le
-// rapprochement tient pour certain), sinon « à payer ». o : { fournisseur, cat, mode, tva, taux, soc }. Renvoie l'écriture, ou null.
+// rapprochement tient pour certain), ou payée par l'associé x.asso le x.payeLe (compte courant), sinon « à payer ».
+// o : { fournisseur, cat, mode, tva, taux, soc }. Renvoie l'écriture, ou null.
 function txAchatEcrire(x, op, sur, o, R) {
   const { f, u } = x;
   if (state.invoices.some((v) => v.bankFactureId === f.fileId)) return null;   // déjà comptabilisée entre-temps
@@ -7074,9 +7077,10 @@ function txAchatEcrire(x, op, sur, o, R) {
     inv = invoiceOfOp(op.id); if (!inv) return null;
     const ttc = Math.abs(op.montant), h = htEtTaux(ttc, txLotTvaDe(x, ttc, o)); inv.amount = h.amount; inv.vatRate = h.vatRate;
   } else {
-    const h = htEtTaux(x.ttc, txLotTvaDe(x, x.ttc, o));
-    inv = { id: uid(), title: "", reference: "", direction: "depense", status: "aPayer", amount: h.amount, vatRate: h.vatRate, startDate: x.date, hasDueDate: false, dueDate: "", paymentDate: "",
-      companyId: o.soc, contactId: null, categoryName: "", payMode: "compte", accountId: null, associateId: null, receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
+    const h = htEtTaux(x.ttc, txLotTvaDe(x, x.ttc, o)), asso = x.asso || null;
+    inv = { id: uid(), title: "", reference: "", direction: "depense", status: asso ? "payee" : "aPayer", amount: h.amount, vatRate: h.vatRate, startDate: x.date, hasDueDate: false, dueDate: "",
+      paymentDate: asso ? x.payeLe || x.date : "", companyId: o.soc, contactId: null, categoryName: "", payMode: asso ? "associe" : "compte", accountId: null, associateId: asso,
+      receiptUrl: f.url, noReceipt: false, bankFactureId: f.fileId };
     const pieces = u ? rapPiecesDe(R, [u]) : null; if (pieces) inv.bankPieceIds = pieces;
     state.invoices.push(inv);
   }
@@ -7321,11 +7325,14 @@ function ouvrirEcheancier(op0) {
 // classer une opération des relevés (importée au besoin), retenir une règle pour les opérations à venir, réunir une
 // saisie et l'opération du relevé qu'elle double, de même montant, comptabiliser une facture d'achat du Drive pas encore
 // comptabilisée (date, TTC et TVA lus sur la facture), réglée par le débit du relevé cité s'il a ce montant et aucun autre
-// justificatif, sinon à payer. Les opérations gardent leur montant, rien n'est supprimé hors des doublons, rien n'est
-// envoyé. Une opération ou une facture introuvable, ignorée ou vers une catégorie inconnue reste de côté.
+// justificatif, ou payée par l'associé (compte courant) à la date dite, sinon à payer ; réunir deux saisies hors relevé
+// du même achat ; fixer la TVA d'une écriture justifiée, le TTC restant le même. Les opérations gardent leur montant,
+// rien n'est supprimé hors des doublons, rien n'est envoyé. Une opération ou une facture introuvable, ignorée ou vers une
+// catégorie inconnue reste de côté.
 // Format (JSON en base64url) : { v: 1, t: titre, k: [catégories citées], c: [[nom, nature]], o: [[opId ou écriture hors relevé, k]],
 // r: [[motif, k, sens]], f: [[écriture, opId, 1 si sa pièce est un autre document du même paiement]],
-// a: [[fileId, k, date, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou ""]] }.
+// a: [[fileId, k, date de la charge, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou "associe", date du paiement par l'associé]],
+// d: [[écriture retirée, écriture gardée]], tv: [[opId ou écriture, TVA]], ct: [[catégorie, 1 si TVA récupérable, 0 sinon]] }.
 let correctionsEnAttente = null;
 function correctionsDecoder(texte) {
   const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
@@ -7344,7 +7351,11 @@ function correctionsDecoder(texte) {
       fusions: liste(j.f).filter((f) => str(f[0], 60) && str(f[1], 120)).map((f) => ({ ecr: f[0], op: f[1], autrePiece: f[2] === 1 })),
       achats: liste(j.a).filter((a) => str(a[0], 80) && k[a[1]] && jourOk(a[2]) && Number.isFinite(a[3]) && a[3] > 0 && Number.isFinite(a[4]) && a[4] >= 0 && a[4] < a[3] && str(a[6], 80))
         .map((a) => ({ fileId: a[0].trim(), cat: k[a[1]], date: a[2], ttc: Math.round(a[3] * 100) / 100, tva: Math.round(a[4] * 100) / 100, numero: str(a[5], 40) ? a[5].trim() : "",
-          fournisseur: a[6].trim().replace(/\s+/g, " "), objet: str(a[7], 120) ? a[7].trim() : "", op: str(a[8], 120) ? a[8] : "" })),
+          fournisseur: a[6].trim().replace(/\s+/g, " "), objet: str(a[7], 120) ? a[7].trim() : "", op: a[8] !== "associe" && str(a[8], 120) ? a[8] : "",
+          associe: a[8] === "associe", payeLe: a[8] === "associe" && jourOk(a[9]) ? a[9] : "" })),
+      doublons: liste(j.d).filter((x) => str(x[0], 60) && str(x[1], 60) && x[0] !== x[1]).map((x) => ({ retirer: x[0], garder: x[1] })),
+      tvaCats: liste(j.ct).filter((x) => str(x[0], 80) && (x[1] === 0 || x[1] === 1)).map((x) => ({ cat: x[0].trim(), recup: x[1] === 1 })),
+      tvas: liste(j.tv).filter((x) => str(x[0], 120) && Number.isFinite(x[1]) && x[1] >= 0).map((x) => ({ id: x[0], tva: Math.round(x[1] * 100) / 100 })),
     };
   } catch (e) { return null; }
 }
@@ -7375,23 +7386,52 @@ function correctionsPlan(c) {
   });
   // Facture d'achat du Drive : réglée par le débit cité s'il a son montant, n'est pas ignoré et n'a aucun autre
   // justificatif ; sinon à payer, que le virement réglera à l'import du relevé. Déjà comptabilisée : rien à faire.
-  const pris = new Set();
+  const pris = new Set(), asso = typeof rapAssocie === "function" ? rapAssocie() : null;
   const achats = (c.achats || []).map((x) => {
     const f = banqueFactures().find((g) => g.fileId === x.fileId) || null, o = x.op ? O[x.op] || null : null, io = o ? invoiceOfOp(o.id) : null;
     const deja = state.invoices.some((v) => v.bankFactureId === x.fileId || (v.bankFactureIds || []).indexOf(x.fileId) > -1);
     const opOk = !!(o && !pris.has(o.id) && o.montant < 0 && cents(-o.montant) === cents(x.ttc) && txStateOf(o) !== "ignoree" && !(io && (io.bankFactureId || io.receiptUrl || (io.bankFactureIds || []).length)));
-    const etat = deja ? "deja" : !f ? "absente" : !existe(x.cat) ? "categorie" : "ok";
+    const etat = deja ? "deja" : !f ? "absente" : !existe(x.cat) ? "categorie" : x.associe && !asso ? "associe" : "ok";
     if (etat === "ok" && opOk) pris.add(o.id);
-    return { x, f, op: etat === "ok" && opOk ? o : null, opRefuse: etat === "ok" && !!x.op && !opOk, etat };
+    return { x, f, op: etat === "ok" && opOk ? o : null, opRefuse: etat === "ok" && !!x.op && !opOk, asso: etat === "ok" && x.associe ? asso : null, etat };
+  });
+  // Deux saisies hors relevé du même achat (deux documents d'un même paiement) : même sens, même mode de paiement, même
+  // TTC au centime, à une semaine au plus. La première disparaît, sa pièce rejoint la seconde.
+  const dbs = (c.doublons || []).map((x) => {
+    const a = state.invoices.find((v) => v.id === x.retirer) || null, g = state.invoices.find((v) => v.id === x.garder) || null;
+    const jours = a && g ? Math.abs((parseDate(a.startDate) - parseDate(g.startDate)) / 86400000) : NaN;
+    const etat = !a ? (g ? "deja" : "absente") : !g ? "absente"
+      : a.bankOpId || g.bankOpId || a.direction !== g.direction || (a.payMode || "") !== (g.payMode || "") || (a.associateId || "") !== (g.associateId || "") ? "incompatible"
+      : cents(invTTC(a)) !== cents(invTTC(g)) ? "montant" : !(jours <= 7) ? "dates" : "ok";
+    return { a, g, etat };
+  });
+  // Case « TVA récupérable » d'une catégorie (existante ou créée par le lot), réglée expressément.
+  const tcats = (c.tvaCats || []).map((x) => {
+    const k = state.categories.find((y) => y.name === x.cat) || null, avant = k ? tvaRecuperable(k.name) : tvaRecupDefaut(x.cat);
+    const etat = !existe(x.cat) ? "categorie" : k && k.tvaRecup === x.recup ? "deja" : "ok";
+    return { x, avant, etat };
+  });
+  const recupApres = (cat) => { const t = tcats.find((y) => y.etat === "ok" && y.x.cat === cat); return t ? t.x.recup : tvaRecuperable(cat); };
+  // TVA d'une écriture justifiée (opération des relevés ou saisie) : le TTC ne change pas, seule la part de TVA. Une TVA
+  // sur une écriture dont la catégorie (après le lot) ne la récupère pas ne serait pas déduite : elle reste de côté.
+  const tvas = (c.tvas || []).map((x) => {
+    const op = O[x.id] || null, v = op ? invoiceOfOp(op.id) : state.invoices.find((y) => y.id === x.id && !y.bankOpId) || null;
+    const ttc = v ? Math.round(invTTC(v) * 100) / 100 : 0, avant = v ? Math.round((ttc - (v.amount || 0)) * 100) / 100 : 0;
+    const re = v ? ops.find((y) => y.etat === "ok" && y.inv === v) : null, cat = re ? re.x.cat : v ? v.categoryName : "";
+    const etat = !v ? "absente" : v.direction !== "depense" || !(v.receiptUrl || v.bankFactureId || (v.bankFactureIds || []).length) ? "incompatible" : !(x.tva < ttc) ? "montant"
+      : cents(avant) === cents(x.tva) ? "deja" : x.tva > 0 && cat && !recupApres(cat) ? "nonrecup" : "ok";
+    return { x, v, op, ttc, avant, etat, date: op ? op.date : v ? v.paymentDate || v.startDate : "", libelle: v ? v.title || (op ? bankOpLabel(op) : "Écriture") : "" };
   });
   const cats = c.cats.filter((x) => !state.categories.some((y) => y.name === x.name));
   const regles = c.regles.filter((r) => !state.bankRules.some((y) => String(y.motif).toUpperCase() === r.motif && y.categoryName === r.cat && (!y.sens || y.sens === r.sens)));
-  return { ops, fus, cats, regles, achats };
+  return { ops, fus, cats, regles, achats, dbs, tvas, tcats };
 }
 function correctionsAppliquer(c) {
   const P = correctionsPlan(c);
-  let n = 0, f = 0;
+  let n = 0, f = 0, tc = 0;
   P.cats.forEach((x) => ensureCategory(x.name, x.nature));
+  // Case « TVA récupérable » des catégories, avant les écritures qui en dépendent (factures comptabilisées, TVA).
+  P.tcats.filter((x) => x.etat === "ok").forEach((x) => { const k = state.categories.find((y) => y.name === x.x.cat); if (k) { k.tvaRecup = x.x.recup; tc++; } });
   P.regles.forEach((r) => {
     const ex = state.bankRules.find((y) => String(y.motif).toUpperCase() === r.motif && (!y.sens || y.sens === r.sens));
     if (ex) { ex.categoryName = r.cat; ex.sens = r.sens; } else state.bankRules.push({ id: uid(), motif: r.motif, categoryName: r.cat, noReceipt: false, sens: r.sens, createdAt: Date.now() });
@@ -7404,6 +7444,16 @@ function correctionsAppliquer(c) {
     ["categoryName", "contactId"].forEach((k) => { if (!b[k] && x.a[k]) b[k] = x.a[k]; });
     state.invoices = state.invoices.filter((v) => v.id !== x.a.id); f++;
     if (x.ecarter && !state.invoices.some((v) => [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl)].concat(v.bankFactureIds || []).indexOf(x.ecarter) > -1)) rapDec()["hc:" + x.ecarter] = 1;
+  });
+  // Deux saisies du même achat : la gardée reçoit la pièce de l'autre (comme document du même paiement), l'autre disparaît.
+  P.dbs.filter((x) => x.etat === "ok").forEach((x) => {
+    if (!state.invoices.includes(x.a) || !state.invoices.includes(x.g)) return;
+    const ids = (v) => [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl || "")].concat(v.bankFactureIds || []).filter(Boolean);
+    const garde = new Set(ids(x.g)), plus = [...new Set(ids(x.a))].filter((id) => !garde.has(id));
+    if (!x.g.receiptUrl && x.a.receiptUrl) { x.g.receiptUrl = x.a.receiptUrl; x.g.noReceipt = false; if (x.a.bankFactureId) x.g.bankFactureId = x.a.bankFactureId; }
+    else if (plus.length) x.g.bankFactureIds = (x.g.bankFactureIds || []).concat(plus);
+    ["categoryName", "contactId", "reference"].forEach((k) => { if (!x.g[k] && x.a[k]) x.g[k] = x.a[k]; });
+    state.invoices = state.invoices.filter((v) => v.id !== x.a.id); f++;
   });
   P.ops.filter((x) => x.etat === "ok" || (x.etat === "deja" && x.op)).forEach((x) => {
     if (x.ecr) { if (!state.invoices.includes(x.ecr)) return; x.ecr.categoryName = x.x.cat; n++; return; }
@@ -7419,43 +7469,74 @@ function correctionsAppliquer(c) {
     const R = rapCalcul(), soc = rapSociete() || (state.companies[0] ? state.companies[0].id : null);
     // Les débits d'abord : importer une opération ne doit pas régler l'une des écritures « à payer » créées ici.
     achats.filter((x) => x.op).concat(achats.filter((x) => !x.op)).forEach((x) => {
-      const el = { f: x.f, p: { tva: x.x.tva, ttc: x.x.ttc, objet: x.x.objet, confiance: "haute" }, u: null, ttc: x.x.ttc, date: x.x.date, numero: x.x.numero };
+      const el = { f: x.f, p: { tva: x.x.tva, ttc: x.x.ttc, objet: x.x.objet, confiance: "haute" }, u: null, ttc: x.x.ttc, date: x.x.date, numero: x.x.numero,
+        asso: x.asso ? x.asso.id : null, payeLe: x.x.payeLe };
       if (!txAchatEcrire(el, x.op, false, { fournisseur: x.x.fournisseur, cat: x.x.cat, mode: "lue", tva: true, soc }, R)) return;
       a++; if (x.op) ap++;
     });
   }
-  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap };
+  // TVA des écritures : le TTC reste celui de l'écriture.
+  let t = 0;
+  P.tvas.filter((x) => x.etat === "ok").forEach((x) => {
+    if (!state.invoices.includes(x.v)) return;
+    const h = htEtTaux(x.ttc, x.x.tva); x.v.amount = h.amount; x.v.vatRate = h.vatRate; t++;
+  });
+  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc };
+}
+// La case « TVA récupérable » cochée expressément sur une catégorie l'emporte sur la nature lue d'une location ou d'un
+// entretien de voiture (véhicule utilitaire, ou choix de l'utilisateur).
+function tvaVoitureAdmise(v, nature) {
+  const k = /voiture/.test(nature || "") ? state.categories.find((c) => c.name === v.categoryName) : null;
+  return !!(k && k.tvaRecup === true);
 }
 function ouvrirCorrections(c) {
   const P = correctionsPlan(c), ok = P.ops.filter((x) => x.etat === "ok"), fus = P.fus.filter((x) => x.etat === "ok");
-  const ETATS = { absente: "introuvable", categorie: "catégorie inconnue", ignoree: "opération ignorée", montant: "montants différents", justifiee: "l'opération a déjà un autre justificatif" };
+  const dbs = P.dbs.filter((x) => x.etat === "ok"), tvas = P.tvas.filter((x) => x.etat === "ok");
+  const ETATS = { absente: "introuvable", categorie: "catégorie inconnue", ignoree: "opération ignorée", montant: "montants différents", justifiee: "l'opération a déjà un autre justificatif",
+    incompatible: "écritures de nature différente", dates: "dates trop éloignées", associe: "aucun associé enregistré", nonrecup: "catégorie sans TVA récupérable" };
+  const tcats = P.tcats.filter((x) => x.etat === "ok");
   const restes = P.ops.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "opération inconnue") + " : " + ETATS[x.etat])
     .concat(P.fus.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]))
-    .concat(P.achats.filter((x) => x.etat === "absente" || x.etat === "categorie").map((x) => (x.x.numero || "facture") + " : " + (x.etat === "absente" ? "facture introuvable sur le Drive" : "catégorie inconnue")));
+    .concat(P.achats.filter((x) => ETATS[x.etat]).map((x) => (x.x.numero || x.x.fournisseur || "facture") + " : " + (x.etat === "absente" ? "facture introuvable sur le Drive" : ETATS[x.etat])))
+    .concat(P.dbs.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]))
+    .concat(P.tvas.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "écriture inconnue") + " : " + (x.etat === "incompatible" ? "pas une dépense justifiée" : x.etat === "montant" ? "TVA supérieure au montant" : ETATS[x.etat])))
+    .concat(P.tcats.filter((x) => ETATS[x.etat]).map((x) => x.x.cat + " : " + ETATS[x.etat]));
   const achOk = P.achats.filter((x) => x.etat === "ok");
-  const deja = P.ops.filter((x) => x.etat === "deja").length + P.fus.filter((x) => x.etat === "deja").length + P.achats.filter((x) => x.etat === "deja").length;
+  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
   const groupes = {}; ok.forEach((x) => (groupes[x.x.cat] = groupes[x.x.cat] || []).push(x));
   const nat = (n) => ((NATURES.find((x) => x.code === n) || {}).label || n).toLowerCase();
   const ligne = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)}${x.ecr ? " (hors relevé)" : ""} · <span class="muted">${x.inv ? (x.de ? "était « " + esc(x.de) + " »" : "sans catégorie") : "à importer"}</span></span><span class="cdr-mt">${euros(x.montant)}</span></div>`;
   // Factures d'achat, par catégorie : HT et TVA (récupérable selon la catégorie), réglées par le relevé ou à payer.
   const natDe = (cat) => { const k = state.categories.find((y) => y.name === cat) || c.cats.find((y) => y.name === cat); return k ? k.nature : "charge"; };
-  const tvaAch = (x) => (natDe(x.x.cat) === "produit" || !(state.categories.some((y) => y.name === x.x.cat) ? tvaRecuperable(x.x.cat) : tvaRecupDefaut(x.x.cat)) ? 0 : x.x.tva);
+  const recupCat = (cat) => { const t = tcats.find((y) => y.x.cat === cat); return t ? t.x.recup : state.categories.some((y) => y.name === cat) ? tvaRecuperable(cat) : tvaRecupDefaut(cat); };
+  const tvaAch = (x) => (natDe(x.x.cat) === "produit" || !recupCat(x.x.cat) ? 0 : x.x.tva);
   const gAch = {}; achOk.forEach((x) => (gAch[x.x.cat] = gAch[x.x.cat] || []).push(x));
   const blocAch = (k) => {
     const l = gAch[k].slice().sort((a, b) => String(a.x.date).localeCompare(String(b.x.date)) || String(a.x.numero).localeCompare(String(b.x.numero), "fr", { numeric: true }));
     const cs = (f) => l.reduce((t, x) => t + Math.round(f(x) * 100), 0) / 100, fours = [...new Set(l.map((x) => x.x.fournisseur))];
-    const ttc = cs((x) => x.x.ttc), tva = cs(tvaAch), payes = l.filter((x) => x.op), dus = l.filter((x) => !x.op), nat0 = natDe(k);
-    const res = `${nat0 === "bilan" ? "Hors résultat" : nat0 === "produit" ? "Produits" : "Charges"} : ${euros(cs((x) => htEtTaux(x.x.ttc, tvaAch(x)).amount))} HT${tva ? ` · TVA ${euros(tva)}, récupérable au paiement` : ""}${payes.length ? ` · ${payes.length} réglée${payes.length > 1 ? "s" : ""} par le relevé` : ""}${dus.length ? ` · ${dus.length} à payer : ${euros(cs((x) => (x.op ? 0 : x.x.ttc)))}` : ""}.`;
-    return `<details class="cdr-rc-ops" open><summary><strong>${esc(k)}</strong> · ${l.length} facture${l.length > 1 ? "s" : ""} ${esc(fours.join(", "))} · ${euros(ttc)} TTC</summary><div class="cdr-rc-liste">${l.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.x.date))}</span><span class="cdr-rc-cat">${esc(x.x.numero || x.f.nom || "Facture")} · <span class="muted">${x.op ? `réglée par le virement du ${esc(fmtDate(x.op.date))}` : x.opRefuse ? "à payer (le virement cité n'est plus libre)" : "à payer"}</span></span><span class="cdr-mt">${euros(x.x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">${res}</div>`;
+    const ttc = cs((x) => x.x.ttc), tva = cs(tvaAch), payes = l.filter((x) => x.op), assos = l.filter((x) => x.asso), dus = l.filter((x) => !x.op && !x.asso), nat0 = natDe(k);
+    const res = `${nat0 === "bilan" ? "Hors résultat" : nat0 === "produit" ? "Produits" : "Charges"} : ${euros(cs((x) => htEtTaux(x.x.ttc, tvaAch(x)).amount))} HT${tva ? ` · TVA ${euros(tva)}, récupérable au paiement` : nat0 === "charge" ? " · sans TVA récupérable" : ""}${payes.length ? ` · ${payes.length} réglée${payes.length > 1 ? "s" : ""} par le relevé` : ""}${assos.length ? ` · ${assos.length} payée${assos.length > 1 ? "s" : ""} par l'associé (compte courant + ${euros(cs((x) => (x.asso ? x.x.ttc : 0)))})` : ""}${dus.length ? ` · ${dus.length} à payer : ${euros(cs((x) => (x.op || x.asso ? 0 : x.x.ttc)))}` : ""}.`;
+    const etatAch = (x) => (x.op ? `réglée par le virement du ${esc(fmtDate(x.op.date))}` : x.asso ? `payée par l'associé le ${esc(fmtDate(x.x.payeLe || x.x.date))}` : x.opRefuse ? "à payer (le virement cité n'est plus libre)" : "à payer");
+    return `<details class="cdr-rc-ops" open><summary><strong>${esc(k)}</strong> · ${l.length} facture${l.length > 1 ? "s" : ""} ${esc(fours.join(", "))} · ${euros(ttc)} TTC</summary><div class="cdr-rc-liste">${l.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.x.date))}</span><span class="cdr-rc-cat">${esc(x.x.objet ? x.x.objet + (x.x.numero ? ` (${x.x.numero})` : "") : x.x.numero || x.f.nom || "Facture")} · <span class="muted">${etatAch(x)}</span></span><span class="cdr-mt">${euros(x.x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">${res}</div>`;
   };
-  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length;
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !tvas.length && !tcats.length;
+  const tvaGain = tvas.reduce((t, x) => t + Math.round((x.x.tva - x.avant) * 100), 0) / 100;
+  // Catégorie de l'écriture une fois le lot appliqué (le même lot peut la reclasser).
+  const catTva = (x) => { const o = ok.find((y) => y.inv === x.v); return o ? o.x.cat : x.v.categoryName || ""; };
+  const quoi = ["les catégories, les règles et les doublons ci-dessous"].concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : []);
+  // Une règle par motif et catégorie à l'affichage (les débits et les crédits d'un même motif vont au même endroit).
+  const reglesVues = P.regles.filter((r, i) => P.regles.findIndex((y) => y.motif === r.motif && y.cat === r.cat) === i);
+  const blocTva = tvas.length ? `<details class="cdr-rc-ops"><summary><strong>TVA</strong> · ${tvas.length} écriture${tvas.length > 1 ? "s" : ""} · ${tvaGain >= 0 ? "+" : "−"}${euros(Math.abs(tvaGain))} de TVA récupérable</summary><div class="cdr-rc-liste">${tvas.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)} · <span class="muted">TVA ${euros(x.avant)} → ${euros(x.x.tva)}${catTva(x) ? " · " + esc(catTva(x)) : ""}</span></span><span class="cdr-mt">${euros(x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Le montant TTC de chaque écriture ne change pas : seule sa part de TVA, lue sur le justificatif.</div>` : "";
+  const ligneDb = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.a.startDate))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} : même achat que « ${esc(x.g.title || "écriture")} » du ${esc(fmtDate(x.g.startDate))}, compté une seule fois ; sa pièce rejoint cette écriture</span><span class="cdr-mt">${euros(-invTTC(x.a))}</span></div>`;
   showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
-    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement les catégories, les règles et les doublons ci-dessous${achOk.length ? ", et les factures listées, comptabilisées avec le montant et la TVA lus sur chacune" : ""}. Touchez une catégorie pour voir ses opérations.</div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement ${quoi.length > 1 ? quoi.slice(0, -1).join(", ") + " et " + quoi[quoi.length - 1] : quoi[0]}. Touchez une catégorie pour voir ses opérations.</div>
     ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
+    ${tcats.map((x) => `<div class="compta-lot"><span>TVA récupérable dans <strong>${esc(x.x.cat)}</strong> : ${x.x.recup ? "oui" : "non"} (jusqu'ici ${x.avant ? "oui" : "non"})</span></div>`).join("")}
     ${Object.keys(gAch).map(blocAch).join("")}
     ${Object.keys(groupes).map((k) => `<details class="cdr-rc-ops"><summary><strong>${esc(k)}</strong> · ${groupes[k].length} opération${groupes[k].length > 1 ? "s" : ""} · ${euros(groupes[k].reduce((t, x) => t + Math.abs(x.montant), 0))}</summary><div class="cdr-rc-liste">${groupes[k].map(ligne).join("")}</div></details>`).join("")}
-    ${fus.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}</div></details>` : ""}
-    ${P.regles.length ? `<div class="muted" style="font-size:13px;margin:8px 0">Opérations à venir : ${P.regles.map((r) => `« ${esc(r.motif)} » → ${esc(r.cat)}`).join(" · ")}.</div>` : ""}
+    ${blocTva}
+    ${fus.length || dbs.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length + dbs.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}${dbs.map(ligneDb).join("")}</div></details>` : ""}
+    ${P.regles.length ? `<div class="muted" style="font-size:13px;margin:8px 0">Opérations à venir : ${reglesVues.map((r) => `« ${esc(r.motif)} » → ${esc(r.cat)}`).join(" · ")}.</div>` : ""}
     ${restes.length ? `<details class="cdr-rc-ops"><summary class="muted">${restes.length} laissée${restes.length > 1 ? "s" : ""} de côté</summary><div class="muted" style="font-size:12px">${restes.map(esc).join("<br>")}</div></details>` : ""}
     ${deja ? `<div class="muted" style="font-size:12px;margin-top:6px">${deja} déjà en place.</div>` : ""}
     <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-corr-annuler>Annuler</button><button class="btn" data-corr-ok ${rien ? "disabled" : ""}>${rien ? "Rien à appliquer" : "Appliquer"}</button></div>`);
@@ -7464,9 +7545,11 @@ function ouvrirCorrections(c) {
     const r = correctionsAppliquer(c);
     save(); closeModal(); render();
     const parts = [];
-    if (r.n || !r.achats) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
     if (r.achats) parts.push(`${r.achats} facture${r.achats > 1 ? "s" : ""} comptabilisée${r.achats > 1 ? "s" : ""}`);
     if (r.f) parts.push(`${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}`);
+    if (r.tvas) parts.push(`TVA de ${r.tvas} écriture${r.tvas > 1 ? "s" : ""}`);
+    if (r.tcats) parts.push(`TVA récupérable réglée pour ${r.tcats} catégorie${r.tcats > 1 ? "s" : ""}`);
     if (r.regles) parts.push(`${r.regles} règle${r.regles > 1 ? "s" : ""}`);
     toast(parts.join(" · ") + " ✓");
   };
