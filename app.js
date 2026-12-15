@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v187";
+const APP_VERSION = "v188";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -460,34 +460,65 @@ function associates() {
 // calculé, jamais enregistré, pour qu'aucun appareil ne puisse le compter deux fois. Un mouvement saisi qui porte
 // la même opération le remplace ; « Ce n'est pas le compte courant » (décision va:non) l'en retire.
 const MOTIF_CCA = /\bC\.?C\.?A\b|\bCOMPTES? COURANTS?\b/i;
+// Mouvement saisi à la main, sans opération du relevé, qui annonce ce virement : même sens, même montant au centime,
+// à une semaine près (un remboursement fait avant que le relevé du mois soit importé). Le virement du relevé ne s'y
+// ajoute pas : il est déjà compté. Un mouvement saisi n'annonce qu'un virement (« pris »).
+function ccaSaisiPour(op, associateId, pris) {
+  const kind = op.montant < 0 ? "remboursement" : "apport", c = Math.round(Math.abs(op.montant) * 100), t = op.date ? parseDate(op.date).getTime() : NaN;
+  const m = state.ccaMovements.find((x) => !x.bankOpId && x.kind === kind && (!associateId || x.associateId === associateId) && !(pris && pris.has(x.id))
+    && Math.round((x.amount || 0) * 100) === c && x.date && Math.abs(parseDate(x.date).getTime() - t) <= 7 * 86400000) || null;
+  if (m && pris) pris.add(m.id);
+  return m;
+}
 function ccaVirementsReleve() {
   if (typeof banqueOps !== "function" || typeof rapMotif !== "function") return [];
-  const dec = state.rapDecisions || {}, deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean)), out = [];
-  banqueOps().forEach((op) => {
+  const dec = state.rapDecisions || {}, deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean)), out = [], pris = new Set();
+  banqueOps().slice().sort((x, y) => String(x.date || "").localeCompare(String(y.date || ""))).forEach((op) => {
     if (!/VIR/i.test(op.nature || "") || deja.has(op.id) || dec["va:" + op.id] === "non") return;
     const motif = rapMotif(op); if (!MOTIF_CCA.test(motif)) return;
     const a = bankAssociateOf(op); if (!a) return;
+    if (ccaSaisiPour(op, a.id, pris)) return;
     out.push({ id: "op:" + op.id, date: op.date, associateId: a.id, companyId: bankCompanyFor(op._compte, op._titulaire), kind: op.montant < 0 ? "remboursement" : "apport",
       amount: Math.abs(op.montant), notes: (op.montant < 0 ? "Virement à l'associé" : "Virement de l'associé") + " — " + motif, bankOpId: op.id, releve: true });
   });
   return out;
 }
 const ccaMouvements = () => state.ccaMovements.concat(ccaVirementsReleve());
+// Date d'une dépense au compte courant : celle du paiement par l'associé (un billet payé en décembre pour un vol
+// d'avril y entre en décembre).
+const ccaDateDe = (v) => v.paymentDate || v.startDate || "";
+// Solde constaté (« solde ») : à cette date, le compte courant de l'associé dans cette société vaut ce montant, tout
+// compris (solde arrêté avec l'associé ou par l'expert-comptable). Ce qui est daté de ce jour ou avant y est inclus :
+// seul ce qui suit s'y ajoute. Par société, seul le plus récent compte.
+function ccaSoldesConstates(associateId) {
+  const out = {};
+  state.ccaMovements.filter((m) => m.kind === "solde" && m.associateId === associateId && m.date).forEach((m) => { const k = m.companyId || ""; if (!out[k] || m.date > out[k].date) out[k] = m; });
+  return out;
+}
+const ccaCompris = (S, companyId, date) => { const s = S[companyId || ""]; return s && date && date <= s.date ? s : null; };
 function ccaBalance(associateId, companyId) {
-  let s = 0;
+  const S = ccaSoldesConstates(associateId); let s = 0;
   state.invoices.filter((v) => paidByAssociate(v) && v.associateId === associateId && (!companyId || v.companyId === companyId))
-    .forEach((v) => { s += (v.direction === "depense" ? 1 : -1) * invTTC(v); });
+    .forEach((v) => { if (!ccaCompris(S, v.companyId, ccaDateDe(v))) s += (v.direction === "depense" ? 1 : -1) * invTTC(v); });
   ccaMouvements().filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
-    .forEach((m) => { s += (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0); });
+    .forEach((m) => {
+      if (m.kind === "solde") { if (S[m.companyId || ""] === m) s += m.amount || 0; return; }
+      if (!ccaCompris(S, m.companyId, m.date)) s += (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0);
+    });
   return s;
 }
+const CCA_KIND_LABELS = { apport: "Apport", remboursement: "Remboursement", ouverture: "Solde d'ouverture", solde: "Solde constaté" };
 function ccaLines(associateId, companyId) {
-  const lines = [];
+  const lines = [], S = ccaSoldesConstates(associateId);
   state.invoices.filter((v) => paidByAssociate(v) && v.associateId === associateId && (!companyId || v.companyId === companyId))
-    .forEach((v) => lines.push({ date: v.startDate || "", label: v.title || "Facture", detail: companyName(v.companyId), amount: (v.direction === "depense" ? 1 : -1) * invTTC(v), kind: v.direction === "depense" ? "Avance (facture)" : "Encaissement", invoiceId: v.id }));
+    .forEach((v) => { const d = ccaDateDe(v); lines.push({ date: d, label: v.title || "Facture", detail: companyName(v.companyId), amount: (v.direction === "depense" ? 1 : -1) * invTTC(v), kind: v.direction === "depense" ? "Avance (facture)" : "Encaissement", invoiceId: v.id, compris: ccaCompris(S, v.companyId, d) }); });
   ccaMouvements().filter((m) => m.associateId === associateId && (!companyId || m.companyId === companyId))
-    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Mouvement"), detail: companyName(m.companyId), amount: (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: m.kind === "apport" ? "Apport" : m.kind === "remboursement" ? "Remboursement" : m.kind === "ouverture" ? "Solde d'ouverture" : "Autre", movementId: m.releve ? null : m.id, opId: m.releve ? m.bankOpId : null }));
-  return lines.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    .forEach((m) => lines.push({ date: m.date || "", label: m.notes || (CCA_KIND_LABELS[m.kind] || "Mouvement"), detail: companyName(m.companyId),
+      amount: m.kind === "solde" ? m.amount || 0 : (m.kind === "remboursement" ? -1 : 1) * (m.amount || 0), kind: CCA_KIND_LABELS[m.kind] || "Autre",
+      solde: m.kind === "solde", compris: m.kind === "solde" ? (S[m.companyId || ""] !== m ? S[m.companyId || ""] : null) : ccaCompris(S, m.companyId, m.date),
+      movementId: m.releve ? null : m.id, opId: m.releve ? m.bankOpId : null }));
+  // Le plus récent d'abord ; un solde constaté passe avant les mouvements du même jour, qu'il comprend.
+  return lines.sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.solde ? 1 : 0) - (a.solde ? 1 : 0));
 }
 const recettes = () => state.invoices.filter((v) => v.direction === "recette");
 const depenses = () => state.invoices.filter((v) => v.direction === "depense");
@@ -7336,7 +7367,8 @@ function ouvrirEcheancier(op0) {
 // Format (JSON en base64url) : { v: 1, t: titre, k: [catégories citées], c: [[nom, nature]], o: [[opId ou écriture hors relevé, k]],
 // r: [[motif, k, sens]], f: [[écriture, opId, 1 si sa pièce est un autre document du même paiement]],
 // a: [[fileId, k, date de la charge, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou "associe", date du paiement par l'associé]],
-// d: [[écriture retirée, écriture gardée]], tv: [[opId ou écriture, TVA]], ct: [[catégorie, 1 si TVA récupérable, 0 sinon]] }.
+// d: [[écriture retirée, écriture gardée]], tv: [[opId ou écriture, TVA]], ct: [[catégorie, 1 si TVA récupérable, 0 sinon]],
+// cc: [["solde" | "apport" | "remboursement", date, montant, libellé]] (compte courant de l'associé, société des relevés) }.
 let correctionsEnAttente = null;
 function correctionsDecoder(texte) {
   const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
@@ -7360,6 +7392,8 @@ function correctionsDecoder(texte) {
       doublons: liste(j.d).filter((x) => str(x[0], 60) && str(x[1], 60) && x[0] !== x[1]).map((x) => ({ retirer: x[0], garder: x[1] })),
       tvaCats: liste(j.ct).filter((x) => str(x[0], 80) && (x[1] === 0 || x[1] === 1)).map((x) => ({ cat: x[0].trim(), recup: x[1] === 1 })),
       tvas: liste(j.tv).filter((x) => str(x[0], 120) && Number.isFinite(x[1]) && x[1] >= 0).map((x) => ({ id: x[0], tva: Math.round(x[1] * 100) / 100 })),
+      ccas: liste(j.cc).filter((x) => ["solde", "apport", "remboursement"].indexOf(x[0]) > -1 && jourOk(x[1]) && Number.isFinite(x[2]) && (x[0] === "solde" || x[2] > 0) && Math.abs(x[2]) < 1e8)
+        .map((x) => ({ kind: x[0], date: x[1], amount: Math.round(x[2] * 100) / 100, notes: str(x[3], 120) ? x[3].trim() : "" })),
     };
   } catch (e) { return null; }
 }
@@ -7428,8 +7462,19 @@ function correctionsPlan(c) {
   });
   const cats = c.cats.filter((x) => !state.categories.some((y) => y.name === x.name));
   const regles = c.regles.filter((r) => !state.bankRules.some((y) => String(y.motif).toUpperCase() === r.motif && y.categoryName === r.cat && (!y.sens || y.sens === r.sens)));
-  return { ops, fus, cats, regles, achats, dbs, tvas, tcats };
+  // Compte courant de l'associé : un solde constaté (même date et montant : déjà là), un apport ou un remboursement (déjà
+  // là s'il est saisi ou lu sur le relevé, même sens et même montant, à une semaine près).
+  const socCca = typeof rapSociete === "function" ? rapSociete() || null : null;
+  const ccas = (c.ccas || []).map((x) => {
+    const t = parseDate(x.date).getTime(), mv = asso ? ccaMouvements().filter((m) => m.associateId === asso.id && m.kind === x.kind && cents(m.amount || 0) === cents(x.amount)) : [];
+    const etat = !asso ? "associe" : mv.some((m) => (x.kind === "solde" ? m.date === x.date : m.date && Math.abs(parseDate(m.date).getTime() - t) <= 7 * 86400000)) ? "deja" : "ok";
+    return { x, asso: etat === "ok" ? asso : null, soc: socCca, etat };
+  });
+  return { ops, fus, cats, regles, achats, dbs, tvas, tcats, ccas };
 }
+// Mouvements du compte courant d'un lot, à appliquer (ou à simuler, pour montrer le solde qui en résulte).
+const ccaDuLot = (P) => P.ccas.filter((x) => x.etat === "ok").map((x) => ({ id: uid(), date: x.x.date, associateId: x.asso.id, companyId: x.soc, kind: x.x.kind, amount: x.x.amount,
+  notes: x.x.notes || (x.x.kind === "solde" ? "Solde au " + fmtDate(x.x.date) : x.x.kind === "remboursement" ? "Remboursement à l'associé" : "Apport de l'associé") }));
 function correctionsAppliquer(c) {
   const P = correctionsPlan(c);
   let n = 0, f = 0, tc = 0;
@@ -7485,7 +7530,8 @@ function correctionsAppliquer(c) {
     if (!state.invoices.includes(x.v)) return;
     const h = htEtTaux(x.ttc, x.x.tva); x.v.amount = h.amount; x.v.vatRate = h.vatRate; t++;
   });
-  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc };
+  const cc = ccaDuLot(P); state.ccaMovements = state.ccaMovements.concat(cc);
+  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc, ccas: cc.length };
 }
 // La case « TVA récupérable » cochée expressément sur une catégorie l'emporte sur la nature lue d'une location ou d'un
 // entretien de voiture (véhicule utilitaire, ou choix de l'utilisateur).
@@ -7504,9 +7550,19 @@ function ouvrirCorrections(c) {
     .concat(P.achats.filter((x) => ETATS[x.etat]).map((x) => (x.x.numero || x.x.fournisseur || "facture") + " : " + (x.etat === "absente" ? "facture introuvable sur le Drive" : ETATS[x.etat])))
     .concat(P.dbs.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]))
     .concat(P.tvas.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "écriture inconnue") + " : " + (x.etat === "incompatible" ? "pas une dépense justifiée" : x.etat === "montant" ? "TVA supérieure au montant" : ETATS[x.etat])))
-    .concat(P.tcats.filter((x) => ETATS[x.etat]).map((x) => x.x.cat + " : " + ETATS[x.etat]));
+    .concat(P.tcats.filter((x) => ETATS[x.etat]).map((x) => x.x.cat + " : " + ETATS[x.etat]))
+    .concat(P.ccas.filter((x) => ETATS[x.etat]).map((x) => "Compte courant, " + (CCA_KIND_LABELS[x.x.kind] || "mouvement").toLowerCase() + " du " + fmtDate(x.x.date) + " : " + ETATS[x.etat]));
   const achOk = P.achats.filter((x) => x.etat === "ok");
-  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
+  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats, P.ccas].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
+  // Compte courant : les mouvements du lot et le solde qui en résulte (calculé sur une copie, rien n'est enregistré).
+  const ccOk = ccaDuLot(P);
+  const blocCca = (() => {
+    if (!ccOk.length) return "";
+    const a = P.ccas.find((x) => x.etat === "ok").asso, avant = ccaBalance(a.id), garde = state.ccaMovements;
+    let apres; try { state.ccaMovements = garde.concat(ccOk); apres = ccaBalance(a.id); } finally { state.ccaMovements = garde; }
+    const l = ccOk.slice().sort((x, y) => x.date.localeCompare(y.date)).map((m) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(m.date))}</span><span class="cdr-rc-cat">${esc(m.notes)} · <span class="muted">${m.kind === "solde" ? "solde constaté, tout compris à cette date : seuls les mouvements suivants s'y ajoutent" : esc(CCA_KIND_LABELS[m.kind])}</span></span><span class="cdr-mt">${m.kind === "solde" ? "= " : ""}${euros(m.kind === "remboursement" ? -m.amount : m.amount)}</span></div>`).join("");
+    return `<details class="cdr-rc-ops" open><summary><strong>Compte courant de ${esc(contactName(a))}</strong> · ${ccOk.length} mouvement${ccOk.length > 1 ? "s" : ""}</summary><div class="cdr-rc-liste">${l}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Solde du compte courant : ${euros(avant)} → <strong>${euros(apres)}</strong>.</div>`;
+  })();
   const groupes = {}; ok.forEach((x) => (groupes[x.x.cat] = groupes[x.x.cat] || []).push(x));
   const nat = (n) => ((NATURES.find((x) => x.code === n) || {}).label || n).toLowerCase();
   const ligne = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)}${x.ecr ? " (hors relevé)" : ""} · <span class="muted">${x.inv ? (x.de ? "était « " + esc(x.de) + " »" : "sans catégorie") : "à importer"}</span></span><span class="cdr-mt">${euros(x.montant)}</span></div>`;
@@ -7523,20 +7579,22 @@ function ouvrirCorrections(c) {
     const etatAch = (x) => (x.op ? `réglée par le virement du ${esc(fmtDate(x.op.date))}` : x.asso ? `payée par l'associé le ${esc(fmtDate(x.x.payeLe || x.x.date))}` : x.opRefuse ? "à payer (le virement cité n'est plus libre)" : "à payer");
     return `<details class="cdr-rc-ops" open><summary><strong>${esc(k)}</strong> · ${l.length} facture${l.length > 1 ? "s" : ""} ${esc(fours.join(", "))} · ${euros(ttc)} TTC</summary><div class="cdr-rc-liste">${l.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.x.date))}</span><span class="cdr-rc-cat">${esc(x.x.objet ? x.x.objet + (x.x.numero ? ` (${x.x.numero})` : "") : x.x.numero || x.f.nom || "Facture")} · <span class="muted">${etatAch(x)}</span></span><span class="cdr-mt">${euros(x.x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">${res}</div>`;
   };
-  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !tvas.length && !tcats.length;
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !tvas.length && !tcats.length && !ccOk.length;
   const tvaGain = tvas.reduce((t, x) => t + Math.round((x.x.tva - x.avant) * 100), 0) / 100;
   // Catégorie de l'écriture une fois le lot appliqué (le même lot peut la reclasser).
   const catTva = (x) => { const o = ok.find((y) => y.inv === x.v); return o ? o.x.cat : x.v.categoryName || ""; };
-  const quoi = ["les catégories, les règles et les doublons ci-dessous"].concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : []);
+  const classe = ok.length || fus.length || dbs.length || P.cats.length || P.regles.length || tcats.length || !(tvas.length || achOk.length || ccOk.length);
+  const quoi = (classe ? ["les catégories, les règles et les doublons ci-dessous"] : []).concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : [], ccOk.length ? ["les mouvements du compte courant"] : []);
   // Une règle par motif et catégorie à l'affichage (les débits et les crédits d'un même motif vont au même endroit).
   const reglesVues = P.regles.filter((r, i) => P.regles.findIndex((y) => y.motif === r.motif && y.cat === r.cat) === i);
   const blocTva = tvas.length ? `<details class="cdr-rc-ops"><summary><strong>TVA</strong> · ${tvas.length} écriture${tvas.length > 1 ? "s" : ""} · ${tvaGain >= 0 ? "+" : "−"}${euros(Math.abs(tvaGain))} de TVA récupérable</summary><div class="cdr-rc-liste">${tvas.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)} · <span class="muted">TVA ${euros(x.avant)} → ${euros(x.x.tva)}${catTva(x) ? " · " + esc(catTva(x)) : ""}</span></span><span class="cdr-mt">${euros(x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Le montant TTC de chaque écriture ne change pas : seule sa part de TVA, lue sur le justificatif.</div>` : "";
   const ligneDb = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.a.startDate))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} : même achat que « ${esc(x.g.title || "écriture")} » du ${esc(fmtDate(x.g.startDate))}, compté une seule fois ; sa pièce rejoint cette écriture</span><span class="cdr-mt">${euros(-invTTC(x.a))}</span></div>`;
   showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
-    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement ${quoi.length > 1 ? quoi.slice(0, -1).join(", ") + " et " + quoi[quoi.length - 1] : quoi[0]}. Touchez une catégorie pour voir ses opérations.</div>
+    <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement ${quoi.length > 1 ? quoi.slice(0, -1).join(", ") + " et " + quoi[quoi.length - 1] : quoi[0]}.${ok.length ? " Touchez une catégorie pour voir ses opérations." : ""}</div>
     ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
     ${tcats.map((x) => `<div class="compta-lot"><span>TVA récupérable dans <strong>${esc(x.x.cat)}</strong> : ${x.x.recup ? "oui" : "non"} (jusqu'ici ${x.avant ? "oui" : "non"})</span></div>`).join("")}
     ${Object.keys(gAch).map(blocAch).join("")}
+    ${blocCca}
     ${Object.keys(groupes).map((k) => `<details class="cdr-rc-ops"><summary><strong>${esc(k)}</strong> · ${groupes[k].length} opération${groupes[k].length > 1 ? "s" : ""} · ${euros(groupes[k].reduce((t, x) => t + Math.abs(x.montant), 0))}</summary><div class="cdr-rc-liste">${groupes[k].map(ligne).join("")}</div></details>`).join("")}
     ${blocTva}
     ${fus.length || dbs.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length + dbs.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}${dbs.map(ligneDb).join("")}</div></details>` : ""}
@@ -7549,7 +7607,8 @@ function ouvrirCorrections(c) {
     const r = correctionsAppliquer(c);
     save(); closeModal(); render();
     const parts = [];
-    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats && !r.ccas)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.ccas) parts.push(`compte courant : ${r.ccas} mouvement${r.ccas > 1 ? "s" : ""}`);
     if (r.achats) parts.push(`${r.achats} facture${r.achats > 1 ? "s" : ""} comptabilisée${r.achats > 1 ? "s" : ""}`);
     if (r.f) parts.push(`${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}`);
     if (r.tvas) parts.push(`TVA de ${r.tvas} écriture${r.tvas > 1 ? "s" : ""}`);
@@ -7802,15 +7861,15 @@ function financeCCA() {
     const solde = ccaBalance(c.id);
     const parSociete = state.companies.map((co) => ({ co, s: ccaBalance(c.id, co.id) })).filter((x) => Math.abs(x.s) > 0.005);
     const lines = ccaLines(c.id).slice(0, 500).map((l) => `<tr${l.movementId ? ` data-edit-cca="${esc(l.movementId)}" style="cursor:pointer" title="Modifier ce mouvement"` : ""}>
-      <td style="white-space:nowrap">${esc(fmtDate(l.date))}</td>
-      <td>${esc(l.label)}<div class="muted" style="font-size:12px">${esc(l.kind)}${l.opId ? " · d'après le relevé" : ""}${l.detail ? " · " + esc(l.detail) : ""}${l.opId ? ` <button type="button" class="cca-pas" data-cca-pas="${esc(l.opId)}">Ce n'est pas le compte courant</button>` : ""}</div></td>
-      <td class="num" style="color:${l.amount >= 0 ? "var(--positive)" : "#d23c3c"}">${euros(l.amount)}</td></tr>`).join("");
+      <td class="cca-date">${esc(fmtDate(l.date))}</td>
+      <td class="cca-lib">${esc(l.label)}<div class="muted" style="font-size:12px">${esc(l.kind)}${l.solde && !l.compris ? " · tout compris à cette date" : ""}${l.compris ? ` · ${l.solde ? "remplacé par" : "compris dans"} le solde du ${esc(fmtDate(l.compris.date))}` : ""}${l.opId ? " · d'après le relevé" : ""}${l.detail ? " · " + esc(l.detail) : ""}${l.opId ? ` <button type="button" class="cca-pas" data-cca-pas="${esc(l.opId)}">Ce n'est pas le compte courant</button>` : ""}</div></td>
+      <td class="num${l.compris ? " cca-compris" : ""}" style="color:${l.compris ? "var(--muted)" : l.solde ? "var(--text)" : l.amount >= 0 ? "var(--positive)" : "#d23c3c"}">${l.solde ? "= " : ""}${euros(l.amount)}</td></tr>`).join("");
     return `<div class="card" style="margin-bottom:12px">
       <div class="inline"><strong class="grow">${esc(contactName(c))}</strong>
         <strong style="color:${solde >= 0 ? "var(--positive)" : "#d23c3c"};font-size:18px">${euros(solde)}</strong></div>
       <div class="muted" style="font-size:12px">${solde >= 0 ? "La société doit cette somme à l'associé." : "L'associé doit cette somme à la société."}</div>
       ${parSociete.length > 1 ? `<div style="margin-top:8px">${parSociete.map((x) => `<div class="inline" style="padding:2px 0"><span class="grow muted" style="font-size:13px">${esc(x.co.name || "Société")}</span><span style="font-size:13px">${euros(x.s)}</span></div>`).join("")}</div>` : ""}
-      ${lines ? `<div style="overflow-x:auto;margin-top:10px"><table class="bank-table"><thead><tr><th>Date</th><th>Libellé</th><th class="num">Montant</th></tr></thead><tbody>${lines}</tbody></table></div>` : '<div class="muted" style="font-size:13px;margin-top:8px">Aucun mouvement.</div>'}
+      ${lines ? `<div style="overflow-x:auto;margin-top:10px"><table class="bank-table cca-table"><thead><tr><th>Date</th><th>Libellé</th><th class="num">Montant</th></tr></thead><tbody>${lines}</tbody></table></div>` : '<div class="muted" style="font-size:13px;margin-top:8px">Aucun mouvement.</div>'}
       <div class="inline" style="margin-top:8px"><button class="btn secondary small" data-add-cca="${c.id}">+ Mouvement</button></div>
     </div>`;
   }).join("");
@@ -7827,7 +7886,8 @@ function ccaEditor(movementId, associateId) {
   const cur = m || { id: null, date: todayISO(), associateId, companyId: (typeof rapSociete === "function" && rapSociete()) || (state.companies[0] || {}).id || null, kind: "apport", amount: 0, notes: "" };
   const comOpts = ['<option value="">Aucune société</option>'].concat(state.companies.map((c) => `<option value="${c.id}" ${c.id === cur.companyId ? "selected" : ""}>${esc(c.name || "Sans nom")}</option>`)).join("");
   // « ouverture » : le solde repris des comptes annuels de l'exercice précédent (négatif si l'associé doit à la société).
-  const kinds = [["apport", "Apport / avance de l'associé (+)"], ["remboursement", "Remboursement à l'associé (−)"], ["ouverture", "Solde d'ouverture — report de l'exercice précédent"], ["autre", "Autre (+)"]];
+  // « solde » : le solde constaté à cette date, tout compris ; seuls les mouvements qui suivent s'y ajoutent.
+  const kinds = [["apport", "Apport / avance de l'associé (+)"], ["remboursement", "Remboursement à l'associé (−)"], ["ouverture", "Solde d'ouverture — report de l'exercice précédent"], ["solde", "Solde constaté à cette date (tout compris)"], ["autre", "Autre (+)"]];
   showModal(`<div class="modal-head"><strong class="grow">Mouvement de compte courant</strong><button class="btn ghost small" data-modal-close>✕</button></div>
     <label class="field"><span>Date</span><input type="date" id="ccaDate" value="${esc(cur.date)}"/></label>
     <label class="field"><span>Nature</span><select id="ccaKind">${kinds.map(([k, l]) => `<option value="${k}" ${k === cur.kind ? "selected" : ""}>${l}</option>`).join("")}</select></label>
@@ -7844,7 +7904,7 @@ function ccaEditor(movementId, associateId) {
       kind: document.getElementById("ccaKind").value, amount: Math.abs(parseFloat(document.getElementById("ccaAmount").value) || 0),
       notes: document.getElementById("ccaNotes").value
     };
-    if (o.kind === "ouverture") { const brut = parseFloat(document.getElementById("ccaAmount").value) || 0; o.amount = Math.round(brut * 100) / 100; if (!o.notes) o.notes = "Solde d'ouverture"; }
+    if (o.kind === "ouverture" || o.kind === "solde") { const brut = parseFloat(document.getElementById("ccaAmount").value) || 0; o.amount = Math.round(brut * 100) / 100; if (!o.notes) o.notes = o.kind === "solde" ? "Solde au " + fmtDate(o.date) : "Solde d'ouverture"; }
     if (m) Object.assign(m, o); else state.ccaMovements.push(o);
     save(); closeModal(); render();
   };
@@ -10290,7 +10350,7 @@ function importJSON(text) {
   const accByKey = {};
   (data.accounts || []).forEach((a) => { const na = { id: uid(), companyId: compByName[a.companyName] || null, name: a.name || "", initialBalance: Number(a.initialBalance) || 0, balanceDate: (a.balanceDate || "").slice(0, 10) || todayISO() }; state.accounts.push(na); if (na.name) accByKey[(a.companyName || "") + "|" + na.name] = na.id; });
   const assoByName = {}; state.contacts.forEach((c) => { assoByName[contactName(c)] = c.id; });
-  (data.ccaMovements || []).forEach((m) => state.ccaMovements.push({ id: uid(), date: (m.date || "").slice(0, 10) || todayISO(), associateId: assoByName[m.associateName] || null, companyId: compByName[m.companyName] || null, kind: ["apport", "remboursement", "ouverture", "autre"].indexOf(m.kind) > -1 ? m.kind : "apport", amount: m.kind === "ouverture" ? Number(m.amount) || 0 : Math.abs(Number(m.amount) || 0), notes: m.notes || "" }));
+  (data.ccaMovements || []).forEach((m) => state.ccaMovements.push({ id: uid(), date: (m.date || "").slice(0, 10) || todayISO(), associateId: assoByName[m.associateName] || null, companyId: compByName[m.companyName] || null, kind: ["apport", "remboursement", "ouverture", "solde", "autre"].indexOf(m.kind) > -1 ? m.kind : "apport", amount: m.kind === "ouverture" || m.kind === "solde" ? Number(m.amount) || 0 : Math.abs(Number(m.amount) || 0), notes: m.notes || "" }));
   (data.salaries || []).forEach((s) => state.salaries.push({ id: uid(), contactId: assoByName[s.contactName] || null, name: s.name || "", companyId: compByName[s.companyName] || null, month: (s.month || "").slice(0, 7) || new Date().toISOString().slice(0, 7), gross: Number(s.gross) || 0, charges: Number(s.charges) || 0, net: Number(s.net) || 0, status: s.status === "paye" ? "paye" : "aPayer", paymentDate: (s.paymentDate || "").slice(0, 10), accountId: null, notes: s.notes || "", invoiceId: null }));
   (data.slots || []).forEach((s) => state.slots.push({ id: uid(), date: (s.date || "").slice(0, 10) || todayISO(), start: clampStart(snap(Number(s.start) || DAY_START)), duration: Math.max(MIN_DUR, snap(Number(s.duration) || DEFAULT_DUR)), title: s.title || "Créneau", taskId: null, missionId: missionByTitle[s.missionTitle] || null, notes: s.notes || "", createdAt: Date.now() }));
   (data.recurrences || []).forEach((r) => state.recurrences.push({ id: uid(), kind: r.kind === "task" ? "task" : "invoice", active: r.active !== false, title: r.title || "", frequency: (FREQS.some((f) => f.code === r.frequency) ? r.frequency : "mensuelle"), anchorDate: (r.anchorDate || "").slice(0, 10) || todayISO(), lastGenerated: (r.lastGenerated || "").slice(0, 10) || null, direction: r.direction === "recette" ? "recette" : "depense", amount: Number(r.amount) || 0, vatRate: r.vatRate == null ? 20 : Number(r.vatRate), categoryName: r.categoryName || "", companyId: compByName[r.companyName] || null, missionId: missionByTitle[r.missionTitle] || null }));

@@ -123,10 +123,12 @@ function rapOpsSansPiece(R) {
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 // Virements entre la société et un associé, pas encore portés au compte courant. Ceux dont le motif cite le
-// compte courant y sont déjà, d'office (ccaVirementsReleve) : il n'y a rien à confirmer.
+// compte courant y sont déjà, d'office (ccaVirementsReleve) : il n'y a rien à confirmer. Ceux qu'un mouvement saisi
+// avant l'import du relevé annonce (même sens, même montant, à une semaine près) y sont aussi.
 function rapVirementsAssocie(R) {
-  const dec = rapDec(), deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean));
-  return Object.keys(R.O).map((id) => R.O[id]).filter((op) => /VIR/i.test(op.nature || "") && !deja.has(op.id) && dec["va:" + op.id] !== "non" && !MOTIF_CCA.test(rapMotif(op)) && bankAssociateFor(op))
+  const dec = rapDec(), deja = new Set(state.ccaMovements.map((m) => m.bankOpId).filter(Boolean)), pris = new Set();
+  return Object.keys(R.O).map((id) => R.O[id]).sort((a, b) => String(a.date).localeCompare(String(b.date)))
+    .filter((op) => /VIR/i.test(op.nature || "") && !deja.has(op.id) && dec["va:" + op.id] !== "non" && !MOTIF_CCA.test(rapMotif(op)) && bankAssociateFor(op) && !ccaSaisiPour(op, null, pris))
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
 }
 // Motif imprimé sur le relevé (« MOTIF: Remboursement CCA ») : c'est lui qui dit ce qu'est le virement.

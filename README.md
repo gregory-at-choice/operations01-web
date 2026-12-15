@@ -340,6 +340,14 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Compte courant : solde constaté à une date (v188)
+
+**Solde constaté.** Un mouvement « Solde constaté » (`kind: "solde"`, montant signé : positif quand la société doit à l'associé) fixe le solde du compte courant à sa date, tout compris. Les écritures payées par l'associé et les mouvements datés de ce jour ou avant (y compris ceux lus sur le relevé) ne s'y ajoutent plus : l'écran les montre en gris, « compris dans le solde du … ». Seuls les mouvements postérieurs s'y ajoutent. S'il y a plusieurs soldes constatés pour un associé et une société, le plus récent compte ; les anciens sont « remplacés par » lui. Le mouvement se saisit dans l'écran du compte courant (« Solde constaté à cette date (tout compris) ») ou par un lien de corrections.
+
+**Mouvement saisi et virement du relevé.** Un apport ou un remboursement saisi à la main, sans opération liée, remplace le virement du relevé de même sens et de même montant au centime, à une semaine près : quand le relevé arrive, le virement n'est ni compté une seconde fois dans le compte courant, ni proposé dans Rapprochement → Perso. Chaque saisie ne couvre qu'un virement.
+
+**Lien de corrections.** Clé `cc: [["solde" | "apport" | "remboursement", date, montant, libellé]]` : le montant d'un apport ou d'un remboursement est positif ; celui d'un solde est signé. Un mouvement déjà présent (même associé, même nature, même montant ; même date pour un solde, à une semaine près sinon) n'est pas recréé. Sans associé enregistré, le mouvement reste de côté. La fenêtre montre le solde du compte courant avant et après.
+
 ## Virements internes : seulement entre les comptes de la société (v187)
 
 Un virement n'est classé « Virements internes » que si son bénéficiaire (ou son émetteur) est le titulaire d'un des relevés, ou une société rattachée à l'un des comptes. Une autre société suivie dans l'app (holding, société sœur) est un tiers : ses virements sont des achats, des ventes ou des règlements de dettes. Le débit qui règle une facture fournisseur « à payer » de ce tiers la marque payée à l'import du relevé ; les autres restent à classer.
