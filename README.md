@@ -340,6 +340,10 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Virements internes : seulement entre les comptes de la société (v187)
+
+Un virement n'est classé « Virements internes » que si son bénéficiaire (ou son émetteur) est le titulaire d'un des relevés, ou une société rattachée à l'un des comptes. Une autre société suivie dans l'app (holding, société sœur) est un tiers : ses virements sont des achats, des ventes ou des règlements de dettes. Le débit qui règle une facture fournisseur « à payer » de ce tiers la marque payée à l'import du relevé ; les autres restent à classer.
+
 ## Lien de corrections ouvert dans l'app déjà ouverte (v186)
 
 - Un lien « …#corrections=CODE » ouvert alors que l'app tourne déjà (seule l'adresse change, la page n'est pas rechargée) est pris en compte : le compte de résultat propose les corrections, comme après un chargement.

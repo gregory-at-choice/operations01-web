@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v186";
+const APP_VERSION = "v187";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -5974,11 +5974,15 @@ const DEFAULT_BANK_RULES = [
 ];
 const normName = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\b(SAS|SASU|SARL|EURL|SCI|SA|SNC)\b/g, "").replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
 // Virement interne : la contrepartie est l'une de mes sociétés (titulaires des relevés ou sociétés du Groupe).
+// Virement interne : entre deux comptes de la même société (titulaires des relevés, sociétés rattachées à un compte).
+// Une autre société suivie dans l'app (holding, société sœur) est un tiers : ses virements sont des achats, des ventes
+// ou des règlements de dettes, pas des virements internes.
 function bankInternalFor(op) {
   const who = normName(bankCounterparty(op)); if (!who) return false;
+  const titulaires = new Set(Object.values(state.bankMap || {}).concat((state.accounts || []).map((a) => a.companyId)).filter(Boolean));
   const mine = []
     .concat(((banqueStore && banqueStore.comptes) || []).map((c) => normName(c.titulaire)))
-    .concat(state.companies.map((c) => normName(c.name)))
+    .concat(state.companies.filter((c) => titulaires.has(c.id)).map((c) => normName(c.name)))
     .filter((x) => x.length >= 3 && x !== normName(op._titulaire));
   return mine.some((m) => who === m || who.indexOf(m) === 0 || m.indexOf(who) === 0);
 }
