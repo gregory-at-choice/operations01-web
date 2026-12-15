@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v189";
+const APP_VERSION = "v190";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -7386,7 +7386,9 @@ function ouvrirEcheancier(op0) {
 // a: [[fileId, k, date de la charge, TTC, TVA, numéro, fournisseur, objet, opId du règlement ou "associe", date du paiement par l'associé]],
 // d: [[écriture retirée, écriture gardée]], ct: [[catégorie, 1 si TVA récupérable, 0 sinon]],
 // tv: [[opId ou écriture, TVA, 1 (sur instruction, sans justificatif) ou fileId Drive de la pièce à joindre (facultatif)]],
-// cc: [["solde" | "apport" | "remboursement", date, montant, libellé]] (compte courant de l'associé, société des relevés) }.
+// cc: [["solde" | "apport" | "remboursement", date, montant, libellé]] (compte courant de l'associé, société des relevés),
+// im: [[opId ou écriture, durée en années, date de mise en service (facultatif), intitulé (facultatif)]] (achat immobilisé :
+// hors résultat, amorti sur sa base HT, après la TVA du même lot) }.
 let correctionsEnAttente = null;
 function correctionsDecoder(texte) {
   const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
@@ -7414,6 +7416,8 @@ function correctionsDecoder(texte) {
         instruction: x[2] === 1, piece: typeof x[2] === "string" && /^[A-Za-z0-9_-]{20,80}$/.test(x[2]) ? x[2] : "" })),
       ccas: liste(j.cc).filter((x) => ["solde", "apport", "remboursement"].indexOf(x[0]) > -1 && jourOk(x[1]) && Number.isFinite(x[2]) && (x[0] === "solde" || x[2] > 0) && Math.abs(x[2]) < 1e8)
         .map((x) => ({ kind: x[0], date: x[1], amount: Math.round(x[2] * 100) / 100, notes: str(x[3], 120) ? x[3].trim() : "" })),
+      immos: liste(j.im).filter((x) => str(x[0], 120) && Number.isFinite(x[1]) && x[1] > 0 && x[1] <= 50 && (x[2] == null || x[2] === "" || jourOk(x[2])))
+        .map((x) => ({ id: x[0], years: x[1], start: jourOk(x[2]) ? x[2] : "", titre: str(x[3], 120) ? x[3].trim() : "" })),
     };
   } catch (e) { return null; }
 }
@@ -7496,7 +7500,20 @@ function correctionsPlan(c) {
     const etat = !asso ? "associe" : mv.some((m) => (x.kind === "solde" ? m.date === x.date : m.date && Math.abs(parseDate(m.date).getTime() - t) <= 7 * 86400000)) ? "deja" : "ok";
     return { x, asso: etat === "ok" ? asso : null, soc: socCca, etat };
   });
-  return { ops, fus, cats, regles, achats, dbs, tvas, tcats, ccas };
+  // Achat immobilisé : une dépense (écriture, ou opération que le même lot importe) sort du résultat ; seules ses dotations
+  // y entrent, sur sa base HT, celle que la TVA du même lot lui laisse. Même durée, même mise en service, même intitulé : déjà là.
+  const immos = (c.immos || []).map((x) => {
+    const op = O[x.id] || null, v = op ? invoiceOfOp(op.id) : state.invoices.find((y) => y.id === x.id && !y.bankOpId) || null;
+    const imp = !v && op && op.montant < 0 ? ops.find((y) => y.etat === "ok" && y.op === op && !y.inv) || null : null;
+    const ttc = v ? Math.round(invTTC(v) * 100) / 100 : imp ? Math.round(-op.montant * 100) / 100 : 0;
+    const tv = tvas.find((y) => y.etat === "ok" && (v ? y.v === v : y.op === op && y.imp));
+    const base = tv ? htEtTaux(ttc, tv.x.tva).amount : v ? v.amount || 0 : ttc;
+    const start = x.start || (v ? v.startDate : op ? op.date : ""), titre = x.titre || (v ? v.title || "" : op ? bankOpLabel(op) : "");
+    const etat = !v && !imp ? "absente" : v && v.direction !== "depense" ? "incompatible" : !(base > 0) ? "montant"
+      : v && v.amort && Number(v.amort.years) === x.years && amortStart(v) === start && (v.title || "") === titre && !tv ? "deja" : "ok";
+    return { x, v, op, imp: !!imp, ttc, base, start, titre, etat, date: op ? op.date : v ? v.paymentDate || v.startDate : "" };
+  });
+  return { ops, fus, cats, regles, achats, dbs, tvas, tcats, ccas, immos };
 }
 // Mouvements du compte courant d'un lot, à appliquer (ou à simuler, pour montrer le solde qui en résulte).
 const ccaDuLot = (P) => P.ccas.filter((x) => x.etat === "ok").map((x) => ({ id: uid(), date: x.x.date, associateId: x.asso.id, companyId: x.soc, kind: x.x.kind, amount: x.x.amount,
@@ -7561,8 +7578,17 @@ function correctionsAppliquer(c) {
     const h = htEtTaux(x.ttc, x.x.tva); v.amount = h.amount; v.vatRate = h.vatRate; t++;
     if (x.x.piece && !v.receiptUrl && !v.bankFactureId) { v.receiptUrl = "https://drive.google.com/file/d/" + x.x.piece + "/view"; v.noReceipt = false; }
   });
+  // Immobilisations : après la TVA, la base amortie est le HT final. Le montant payé ne change pas.
+  let im = 0;
+  P.immos.filter((x) => x.etat === "ok").forEach((x) => {
+    const v = x.v || (x.imp ? invoiceOfOp(x.op.id) : null);
+    if (!v || !state.invoices.includes(v) || v.direction !== "depense" || cents(invTTC(v)) !== cents(x.ttc)) return;
+    v.amort = { years: x.x.years, start: x.start && x.start !== v.startDate ? x.start : "" };
+    if (x.titre) v.title = x.titre;
+    im++;
+  });
   const cc = ccaDuLot(P); state.ccaMovements = state.ccaMovements.concat(cc);
-  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc, ccas: cc.length };
+  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc, ccas: cc.length, immos: im };
 }
 // La case « TVA récupérable » cochée expressément sur une catégorie l'emporte sur la nature lue d'une location ou d'un
 // entretien de voiture (véhicule utilitaire, ou choix de l'utilisateur).
@@ -7582,9 +7608,10 @@ function ouvrirCorrections(c) {
     .concat(P.dbs.filter((x) => ETATS[x.etat]).map((x) => (x.a ? x.a.title || "écriture" : "écriture inconnue") + " : " + ETATS[x.etat]))
     .concat(P.tvas.filter((x) => ETATS[x.etat]).map((x) => (x.libelle ? fmtDate(x.date) + " " + x.libelle : "écriture inconnue") + " : " + (x.etat === "incompatible" ? "pas une dépense justifiée" : x.etat === "montant" ? "TVA supérieure au montant" : ETATS[x.etat])))
     .concat(P.tcats.filter((x) => ETATS[x.etat]).map((x) => x.x.cat + " : " + ETATS[x.etat]))
-    .concat(P.ccas.filter((x) => ETATS[x.etat]).map((x) => "Compte courant, " + (CCA_KIND_LABELS[x.x.kind] || "mouvement").toLowerCase() + " du " + fmtDate(x.x.date) + " : " + ETATS[x.etat]));
+    .concat(P.ccas.filter((x) => ETATS[x.etat]).map((x) => "Compte courant, " + (CCA_KIND_LABELS[x.x.kind] || "mouvement").toLowerCase() + " du " + fmtDate(x.x.date) + " : " + ETATS[x.etat]))
+    .concat(P.immos.filter((x) => ETATS[x.etat]).map((x) => (x.titre ? (x.date ? fmtDate(x.date) + " " : "") + x.titre : "écriture inconnue") + " : " + (x.etat === "incompatible" ? "pas une dépense" : x.etat === "montant" ? "montant nul" : ETATS[x.etat])));
   const achOk = P.achats.filter((x) => x.etat === "ok");
-  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats, P.ccas].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
+  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats, P.ccas, P.immos].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
   // Compte courant : les mouvements du lot et le solde qui en résulte (calculé sur une copie, rien n'est enregistré).
   const ccOk = ccaDuLot(P);
   const blocCca = (() => {
@@ -7610,13 +7637,26 @@ function ouvrirCorrections(c) {
     const etatAch = (x) => (x.op ? `réglée par le virement du ${esc(fmtDate(x.op.date))}` : x.asso ? `payée par l'associé le ${esc(fmtDate(x.x.payeLe || x.x.date))}` : x.opRefuse ? "à payer (le virement cité n'est plus libre)" : "à payer");
     return `<details class="cdr-rc-ops" open><summary><strong>${esc(k)}</strong> · ${l.length} facture${l.length > 1 ? "s" : ""} ${esc(fours.join(", "))} · ${euros(ttc)} TTC</summary><div class="cdr-rc-liste">${l.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.x.date))}</span><span class="cdr-rc-cat">${esc(x.x.objet ? x.x.objet + (x.x.numero ? ` (${x.x.numero})` : "") : x.x.numero || x.f.nom || "Facture")} · <span class="muted">${etatAch(x)}</span></span><span class="cdr-mt">${euros(x.x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">${res}</div>`;
   };
-  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !tvas.length && !tcats.length && !ccOk.length;
+  // Immobilisations : base HT, durée, mise en service, et les dotations exercice par exercice (toutes ensemble).
+  const ims = P.immos.filter((x) => x.etat === "ok");
+  const blocImmo = (() => {
+    if (!ims.length) return "";
+    const ans = (n) => `${String(n).replace(".", ",")} an${n > 1 ? "s" : ""}`, parAn = {};
+    ims.forEach((x) => amortPlan({ direction: "depense", amount: x.base, startDate: x.start, amort: { years: x.x.years, start: x.start } })
+      .forEach((p) => (parAn[p.year] = (parAn[p.year] || 0) + Math.round(p.dotation * 100))));
+    const annees = Object.keys(parAn).sort(), base = ims.reduce((t, x) => t + Math.round(x.base * 100), 0) / 100;
+    const l = ims.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.titre)}${x.v && x.titre !== (x.v.title || "") ? ` <span class="muted">(était « ${esc(x.v.title || "sans intitulé")} »)</span>` : ""} · <span class="muted">${euros(x.base)} HT, amorti sur ${ans(x.x.years)} à partir du ${esc(fmtDate(x.start))}${x.imp ? " · importée" : ""}</span></span><span class="cdr-mt">${euros(-x.ttc)}</span></div>`).join("");
+    const vues = annees.length > 8 ? annees.slice(0, 7) : annees;
+    const dots = vues.map((y) => `${y} : ${euros(parAn[y] / 100)}`).join(" · ") + (vues.length < annees.length ? " · …" : "");
+    return `<details class="cdr-rc-ops" open><summary><strong>Immobilisations</strong> · ${ims.length} paiement${ims.length > 1 ? "s" : ""} · ${euros(base)} HT</summary><div class="cdr-rc-liste">${l}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Hors du résultat : seules les dotations aux amortissements y entrent. Dotations ${dots}. Le montant payé ne change pas.</div>`;
+  })();
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !tvas.length && !tcats.length && !ccOk.length && !ims.length;
   const tvaGain = tvas.reduce((t, x) => t + Math.round((x.x.tva - x.avant) * 100), 0) / 100;
   // Catégorie de l'écriture une fois le lot appliqué (le même lot peut la reclasser).
   const catTva = (x) => { const o = x.v ? ok.find((y) => y.inv === x.v) : ok.find((y) => y.op === x.op); return o ? o.x.cat : x.v ? x.v.categoryName || "" : ""; };
   const sourceTva = (x) => (x.x.instruction ? " · sans justificatif, sur votre instruction" : x.x.piece && !(x.v && (x.v.receiptUrl || x.v.bankFactureId)) ? " · pièce jointe" : "") + (x.imp ? " · importée" : "");
-  const classe = ok.length || fus.length || dbs.length || P.cats.length || P.regles.length || tcats.length || !(tvas.length || achOk.length || ccOk.length);
-  const quoi = (classe ? ["les catégories, les règles et les doublons ci-dessous"] : []).concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : [], ccOk.length ? ["les mouvements du compte courant"] : []);
+  const classe = ok.length || fus.length || dbs.length || P.cats.length || P.regles.length || tcats.length || !(tvas.length || achOk.length || ccOk.length || ims.length);
+  const quoi = (classe ? ["les catégories, les règles et les doublons ci-dessous"] : []).concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : [], ccOk.length ? ["les mouvements du compte courant"] : [], ims.length ? ["les achats immobilisés, amortis sur leur durée"] : []);
   // Une règle par motif et catégorie à l'affichage (les débits et les crédits d'un même motif vont au même endroit).
   const reglesVues = P.regles.filter((r, i) => P.regles.findIndex((y) => y.motif === r.motif && y.cat === r.cat) === i);
   const blocTva = tvas.length ? `<details class="cdr-rc-ops"><summary><strong>TVA</strong> · ${tvas.length} écriture${tvas.length > 1 ? "s" : ""} · ${tvaGain >= 0 ? "+" : "−"}${euros(Math.abs(tvaGain))} de TVA récupérable</summary><div class="cdr-rc-liste">${tvas.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)} · <span class="muted">TVA ${euros(x.avant)} → ${euros(x.x.tva)}${catTva(x) ? " · " + esc(catTva(x)) : ""}${sourceTva(x)}</span></span><span class="cdr-mt">${euros(x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Le montant TTC de chaque écriture ne change pas : seule sa part de TVA, lue sur le justificatif.</div>` : "";
@@ -7624,9 +7664,10 @@ function ouvrirCorrections(c) {
   showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
     <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement ${quoi.length > 1 ? quoi.slice(0, -1).join(", ") + " et " + quoi[quoi.length - 1] : quoi[0]}.${ok.length ? " Touchez une catégorie pour voir ses opérations." : ""}</div>
     ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
-    ${tcats.map((x) => `<div class="compta-lot"><span>TVA récupérable dans <strong>${esc(x.x.cat)}</strong> : ${x.x.recup ? "oui" : "non"} (jusqu'ici ${x.avant ? "oui" : "non"})</span></div>`).join("")}
+    ${tcats.map((x) => `<div class="compta-lot"><span>TVA récupérable dans <strong>${esc(x.x.cat)}</strong> : ${x.x.recup ? "oui" : "non"}${state.categories.some((y) => y.name === x.x.cat) ? ` (jusqu'ici ${x.avant ? "oui" : "non"})` : ""}</span></div>`).join("")}
     ${Object.keys(gAch).map(blocAch).join("")}
     ${blocCca}
+    ${blocImmo}
     ${Object.keys(groupes).map((k) => `<details class="cdr-rc-ops"><summary><strong>${esc(k)}</strong> · ${groupes[k].length} opération${groupes[k].length > 1 ? "s" : ""} · ${euros(groupes[k].reduce((t, x) => t + Math.abs(x.montant), 0))}</summary><div class="cdr-rc-liste">${groupes[k].map(ligne).join("")}</div></details>`).join("")}
     ${blocTva}
     ${fus.length || dbs.length ? `<details class="cdr-rc-ops"><summary><strong>Doublons réunis</strong> · ${fus.length + dbs.length}</summary><div class="cdr-rc-liste">${fus.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`).join("")}${dbs.map(ligneDb).join("")}</div></details>` : ""}
@@ -7648,7 +7689,8 @@ function ouvrirCorrections(c) {
     }
     save(); closeModal(); render();
     const parts = [];
-    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats && !r.ccas)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats && !r.ccas && !r.immos)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.immos) parts.push(`${r.immos} paiement${r.immos > 1 ? "s" : ""} immobilisé${r.immos > 1 ? "s" : ""}`);
     if (r.ccas) parts.push(`compte courant : ${r.ccas} mouvement${r.ccas > 1 ? "s" : ""}`);
     if (r.achats) parts.push(`${r.achats} facture${r.achats > 1 ? "s" : ""} comptabilisée${r.achats > 1 ? "s" : ""}`);
     if (r.f) parts.push(`${r.f} doublon${r.f > 1 ? "s" : ""} réuni${r.f > 1 ? "s" : ""}`);

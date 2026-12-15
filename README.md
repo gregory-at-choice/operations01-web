@@ -340,6 +340,12 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Achat immobilisé par lien de corrections (v190)
+
+`im: [[id, années, mise en service, intitulé]]` immobilise une dépense : une écriture (citée par son identifiant ou par l'opération du relevé qui la porte), ou une opération que le même lien importe (`o`). L'écriture prend `amort = { years, start }` : elle sort du compte de résultat, seules ses dotations y entrent, sur sa base HT, celle que la TVA du même lien (`tv`) lui laisse. La mise en service et l'intitulé sont facultatifs (par défaut, la date de l'écriture et son intitulé). Un achat payé en plusieurs fois (acompte puis solde) se décrit par une ligne par paiement, avec la même mise en service. Le montant payé ne change pas.
+
+La fenêtre montre chaque paiement immobilisé (base HT, durée, mise en service, ancien intitulé) et les dotations de tous, exercice par exercice. Même durée, même mise en service et même intitulé : « déjà en place ». Une catégorie créée par le lien n'affiche plus « (jusqu'ici …) » pour sa TVA récupérable.
+
 ## TVA vérifiée écriture par écriture (v189)
 
 **Copies d'un même reçu.** Quand une écriture est reliée à plusieurs pièces dont la somme dépasse son TTC (ticket de carte et facture, PDF reçu deux fois), le contrôle de la TVA retient les pièces dont le TTC fait celui de l'écriture, si toutes les combinaisons de ce montant donnent la même TVA (`tvaPiecesDuMontant`) ; deux péages de 6,90 € restent deux achats. Ces écritures passent de « TVA lue, montants différents » à « TVA lue, pas encore récupérée » (ou « TVA différente », pour le carburant déduit à 100 % au lieu de 80 %).
