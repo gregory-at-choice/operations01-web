@@ -340,6 +340,15 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## TVA vérifiée écriture par écriture (v189)
+
+**Copies d'un même reçu.** Quand une écriture est reliée à plusieurs pièces dont la somme dépasse son TTC (ticket de carte et facture, PDF reçu deux fois), le contrôle de la TVA retient les pièces dont le TTC fait celui de l'écriture, si toutes les combinaisons de ce montant donnent la même TVA (`tvaPiecesDuMontant`) ; deux péages de 6,90 € restent deux achats. Ces écritures passent de « TVA lue, montants différents » à « TVA lue, pas encore récupérée » (ou « TVA différente », pour le carburant déduit à 100 % au lieu de 80 %).
+
+**Lien de corrections.**
+- `tv: [[id, TVA, justification]]` : `1` fixe la TVA d'une écriture sans justificatif sur instruction expresse (la fenêtre l'indique) ; un identifiant de fichier Drive joint cette pièce comme justificatif (un échéancier, par exemple) si l'écriture n'en a pas. Retirer la TVA (0) ne demande pas de justificatif. Une opération que le même lien importe (`o`) reçoit aussi sa TVA.
+- `r: [[motif, k, sens, taux]]` : la règle porte le taux de TVA des opérations à venir.
+- Tout ou rien : si une erreur survient pendant « Appliquer », l'app revient à l'état d'avant et n'enregistre rien.
+
 ## Compte courant : solde constaté à une date (v188)
 
 **Solde constaté.** Un mouvement « Solde constaté » (`kind: "solde"`, montant signé : positif quand la société doit à l'associé) fixe le solde du compte courant à sa date, tout compris. Les écritures payées par l'associé et les mouvements datés de ce jour ou avant (y compris ceux lus sur le relevé) ne s'y ajoutent plus : l'écran les montre en gris, « compris dans le solde du … ». Seuls les mouvements postérieurs s'y ajoutent. S'il y a plusieurs soldes constatés pour un associé et une société, le plus récent compte ; les anciens sont « remplacés par » lui. Le mouvement se saisit dans l'écran du compte courant (« Solde constaté à cette date (tout compris) ») ou par un lien de corrections.
