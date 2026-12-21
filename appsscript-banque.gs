@@ -40,7 +40,7 @@
  *     ranges:{ <fileId>: { vers:"doublon"|"ecarte", de:<dossier d'origine>, le, nom, url } } }
  *   montant : négatif = débit, positif = crédit. Dates en AAAA-MM-JJ.
  */
-var VERSION = 11;
+var VERSION = 12;
 // Une facture déjà lue par cette version (ou une plus récente) n'est pas relue quand VERSION change :
 // seuls les relevés le sont. À relever seulement si la lecture des factures elle-même change.
 var VERSION_FACTURES = 9;
@@ -297,6 +297,10 @@ var FICHIER_RANGEMENT = "operations01-rangement.json";
 var DOSSIER_DOUBLONS = "Doublons";
 var DOSSIER_ECARTES = "Écartés";
 function estDossierRange(nom) { var n = sansAccents(nom); return n === sansAccents(DOSSIER_DOUBLONS) || n === sansAccents(DOSSIER_ECARTES); }
+// Dossiers de copies préparées pour l'expert-comptable (une copie par justificatif, rangée par catégorie),
+// sous-dossiers compris : jamais lus comme des factures, sinon chaque copie reviendrait dans l'app comme une pièce nouvelle.
+var DOSSIERS_ENVOIS_ID = ["11wofc4ypncMw-rHrjyjjGAzOlzKz5l9i"];
+function estDossierEnvoi(dossier) { return DOSSIERS_ENVOIS_ID.indexOf(dossier.getId()) > -1; }
 function rangerDecisions(data) {
   if (!DOSSIER_JUSTIFICATIFS_ID) return 0;
   var f = trouverMien(FICHIER_RANGEMENT);
@@ -664,7 +668,7 @@ function listerFactures() {
   return out;
 }
 function collecterPdf(dossier, chemin, prof, out, vus) {
-  if (prof > PROFONDEUR_MAX || dossier.isTrashed()) return;
+  if (prof > PROFONDEUR_MAX || dossier.isTrashed() || estDossierEnvoi(dossier)) return;
   // Le filtre de date est fait par Drive : les dossiers volumineux ne sont plus parcourus fichier par fichier.
   var fichiers = avecReprise(function () {
     var liste = [], fs = dossier.searchFiles("(mimeType = 'application/pdf' or mimeType = 'image/jpeg' or mimeType = 'image/png') and trashed = false and modifiedDate > '" + DEPUIS + "T00:00:00'");
@@ -681,7 +685,7 @@ function collecterPdf(dossier, chemin, prof, out, vus) {
   });
   var sousDossiers = avecReprise(function () { var l = [], it = dossier.getFolders(); while (it.hasNext()) l.push(it.next()); return l; }, "sous-dossiers de " + chemin);
   sousDossiers.forEach(function (sd) {
-    if (estDossierRange(sd.getName())) return;   // doublons rangés, pièces écartées : hors du rapprochement
+    if (estDossierRange(sd.getName()) || estDossierEnvoi(sd)) return;   // doublons rangés, pièces écartées, copies pour l'expert-comptable : hors du rapprochement
     collecterPdf(sd, chemin + "/" + sd.getName(), prof + 1, out, vus);
   });
 }
