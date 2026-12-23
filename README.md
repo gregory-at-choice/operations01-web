@@ -342,7 +342,7 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 ## Doublons : montants voisins, payée par l'associé, opérations absentes du relevé (v191)
 
-**Montants voisins.** Une dépense saisie (à la main ou depuis sa facture) et une opération du relevé de la même catégorie, ou qui partagent un mot du libellé, datées à −3/+7 jours l'une de l'autre, sont un doublon même si les montants diffèrent de quelques centimes (au plus 0,15 € ou 1 %, `cdrProche`) : un taxi saisi 29,32 € et débité 29,20 €. C'est l'opération du relevé qui est comptée. « Garder une seule écriture » réunit les deux au montant du relevé : la saisie prend le TTC débité (HT recalculé à son taux) et garde ses pièces, auxquelles s'ajoutent celles de l'opération.
+**Montants voisins.** Une dépense saisie (à la main ou depuis sa facture) et une opération du relevé de la même catégorie, ou qui partagent un mot du libellé, datées à −3/+7 jours l'une de l'autre, sont un doublon même si les montants diffèrent de quelques centimes (au plus 0,15 € ou 1 %, `cdrProche`) : un achat saisi 18,40 € et débité 18,30 €. C'est l'opération du relevé qui est comptée. « Garder une seule écriture » réunit les deux au montant du relevé : la saisie prend le TTC débité (HT recalculé à son taux) et garde ses pièces, auxquelles s'ajoutent celles de l'opération.
 
 **Payée par l'associé, débitée sur un compte de la société.** Une écriture notée payée par l'associé qui a la même dépense sur un relevé de la société (même montant ou montant voisin, mêmes règles de date et de libellé) n'est plus comptée deux fois : l'opération du relevé l'emporte, et l'écriture quitte le compte courant une fois réunie.
 
