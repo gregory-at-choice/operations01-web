@@ -16,7 +16,8 @@
  *     vient d'une carte ou d'un fournisseur connu ; sinon, comme un encaissement du relevé sans catégorie, il attend
  *     d'être qualifié ;
  *   - une échéance de prêt : le capital amorti est hors résultat, intérêts et assurance sont des charges ;
- *   - une dépense saisie à la main ou depuis sa facture, et la même dépense importée du relevé : une seule est comptée.
+ *   - une dépense saisie à la main ou depuis sa facture (ou notée payée par l'associé), et la même dépense importée du
+ *     relevé : une seule est comptée ; une opération qui n'est plus sur le relevé de son compte ne l'est pas.
  * Ce fichier est chargé avant app.js : il n'utilise les fonctions de l'app qu'au moment de l'affichage.
  */
 "use strict";
@@ -99,33 +100,52 @@ function cdrInternes(L) {
 // ou même fournisseur, jusqu'à 45 jours après (un avis de loyer prélevé le mois suivant) ou jusqu'à 20 jours avant
 // (une quittance émise après le prélèvement du mois). Une saisie qui reprend les
 // intérêts ou l'assurance d'une échéance de prêt du relevé (à 10 jours) fait aussi double emploi : l'échéance les compte.
+// Montant à quelques centimes près (une saisie arrondie, une TVA recalculée) : 15 centimes, ou 1 % du montant.
+// Alors, et pour une dépense notée payée par l'associé, il faut de plus le même fournisseur ou la même catégorie, à une
+// semaine au plus ; l'écriture du relevé est gardée (son montant est celui payé), l'autre écartée.
+// C : opération du relevé importée d'une lecture antérieure, qui n'est plus sur le relevé actuel du même compte couvrant
+// sa date : le relevé actuel compte déjà ce paiement (souvent autrement découpé : « 3 PAIEMENTS COFIROUTE »).
 // Chaque écriture n'entre que dans une paire, la plus proche. « ed:A|opération » (Rapprochement) : pas un doublon.
+const cdrProche = (x, y) => { const d = Math.abs(x - y); return d > 0 && d <= Math.max(15, Math.round(Math.max(x, y) / 100)); };
 function cdrDoublons(L, internes) {
   const dec = rapDec(), ttc = (v) => cdrCents(invTTC(v)), compte = (v) => { const n = cdrNatCat(v.categoryName); return n !== "bilan" && n !== "produit" && !invImmo(v); };
-  const A = L.filter((v) => !v.bankOpId && v.direction === "depense" && (v.payMode || "compte") === "compte" && v.status === "payee" && !v.provisoire && ttc(v) > 0 && compte(v));
-  const B = L.filter((v) => v.bankOpId && v.direction === "depense" && !internes[v.id] && compte(v));
-  const paires = [];
+  const A = L.filter((v) => !v.bankOpId && v.direction === "depense" && ["compte", "associe"].indexOf(v.payMode || "compte") > -1 && v.status === "payee" && !v.provisoire && ttc(v) > 0 && compte(v));
+  const B0 = L.filter((v) => v.bankOpId && v.direction === "depense" && !internes[v.id] && compte(v));
+  const rels = typeof banqueReleves === "function" ? banqueReleves().filter((r) => r.compte && r.du && r.au) : [];
+  const ids = rels.length ? new Set(banqueOps().map((o) => o.id)) : null;
+  const paires = [], absentes = new Set();
+  if (ids) B0.forEach((b) => {
+    if (ids.has(b.bankOpId) || dec["ed:" + b.id + "|" + b.bankOpId]) return;
+    const j = cdrJour(b), r = j && rels.find((x) => x.compte === b.bankCompte && x.du <= j && j <= x.au);
+    if (r) { absentes.add(b.id); paires.push({ a: b, b, dj: 0, type: "absente", releve: r, garder: null, ecarter: b, cle: "abs:" + b.id }); }
+  });
+  const B = B0.filter((b) => !absentes.has(b.id));
   A.forEach((a) => {
     const da = cdrPaye(a), motsA = new Set(cdrMots((a.title || "") + " " + (typeof factureEmetteurDe === "function" ? factureEmetteurDe(a) : "")));
-    const numA = (/(\d{9,})/.exec(a.title || "") || [])[1] || "";
+    const numA = (/(\d{9,})/.exec(a.title || "") || [])[1] || "", asso = a.payMode === "associe";
     const pretA = /pr[eê]t|emprunt|int[ée]r[eê]t|assurance/i.test((a.title || "") + " " + (a.categoryName || ""));
     B.forEach((b) => {
       if (dec["ed:" + a.id + "|" + b.bankOpId]) return;
       const dj = cdrEcart(da, cdrPaye(b)), p = cdrPret(b);
       if (p) {
         const numB = (/(\d{9,})/.exec(b.title || "") || [])[1] || "";
-        if (!pretA || Math.abs(dj) > 10 || (numA && numB && numA.slice(-6) !== numB.slice(-6))) return;
+        if (asso || !pretA || Math.abs(dj) > 10 || (numA && numB && numA.slice(-6) !== numB.slice(-6))) return;
         const part = [["interets", "intérêts"], ["assurance", "assurance"]].find(([k]) => p[k] != null && cdrCents(p[k]) === ttc(a));
         if (part) paires.push({ a, b, dj, type: "pret", part: part[1], garder: b, ecarter: a, cle: b.id + ":" + part[0] });
         return;
       }
-      if (ttc(b) !== ttc(a)) return;
+      const meme = ttc(b) === ttc(a);
+      if (!meme && !cdrProche(ttc(a), ttc(b))) return;
       const proche = dj >= -3 && dj <= 7;
-      const loin = ((dj > 7 && dj <= 45) || (dj < -3 && dj >= -20)) && ((a.categoryName && a.categoryName === b.categoryName) || cdrMots((b.title || "") + " " + (b.bankDetail || "")).some((w) => motsA.has(w)));
+      const lie = (a.categoryName && a.categoryName === b.categoryName) || cdrMots((b.title || "") + " " + (b.bankDetail || "")).some((w) => motsA.has(w));
+      if (asso || !meme) { if (proche && lie) paires.push({ a, b, dj, type: asso ? "associe" : "proche", garder: b, ecarter: a, cle: b.id }); return; }
+      const loin = ((dj > 7 && dj <= 45) || (dj < -3 && dj >= -20)) && lie;
       if (proche || loin) paires.push({ a, b, dj, type: "releve", garder: a, ecarter: b, cle: b.id });
     });
   });
-  paires.sort((x, y) => Math.abs(x.dj) - Math.abs(y.dj) || (x.type === "pret" ? -1 : 1));
+  // D'abord les opérations absentes du relevé, puis les paires au centime (la plus proche), enfin les montants voisins.
+  const rang = (p) => (p.type === "absente" ? 0 : p.type === "pret" || p.type === "releve" ? 1 : 2);
+  paires.sort((x, y) => rang(x) - rang(y) || Math.abs(x.dj) - Math.abs(y.dj) || (x.type === "pret" ? -1 : 1));
   const pa = new Set(), pb = new Set();
   return paires.filter((p) => { if (pa.has(p.a.id) || pb.has(p.cle)) return false; pa.add(p.a.id); pb.add(p.cle); return true; });
 }
@@ -150,6 +170,8 @@ function cdrCle() {
   const D = state.rapDecisions || {}, dec = Object.keys(D).filter((k) => k.indexOf("ed:") === 0 || k.indexOf("fr:") === 0).map((k) => k + "=" + D[k]).join(",");
   return [state.categories.map((c) => c.name + ":" + c.nature + (typeof c.tvaRecup === "boolean" ? ":" + c.tvaRecup : "")).join(","), state.companies.map((c) => c.name).join(","), dec,
     ((banqueStore && banqueStore.comptes) || []).map((c) => c.titulaire).join(","), (banqueStore && banqueStore.qualifsMarque) || "",
+    // Relevés lus : une opération qui n'y est plus est écartée (doublon d'une lecture antérieure).
+    ((banqueStore && banqueStore.releves) || []).map((r) => r.compte + ":" + r.du + ":" + r.au + ":" + (r.ops || []).length).join(","),
     state.invoices.map((v) => [v.id, v.amount, v.vatRate, v.direction, v.categoryName, v.bankOpId, v.bankCompte, v.status, v.payMode, v.startDate, v.paymentDate,
       v.provisoire ? 1 : 0, v.amort ? v.amort.years : "", v.title, v.reference, v.receiptUrl ? 1 : 0, v.bankFactureId || "", (v.bankDetail || "").length, v.contactId || ""].join("~")).join("|")].join("#");
 }
@@ -248,9 +270,15 @@ function cdrNoteHtml(p) {
   const v = p.v;
   if (p.exclu === "doublon") {
     const d = p.doublon, autre = d.type === "pret" ? d.b : d.garder, cle = d.a.id + "|" + d.b.bankOpId;
+    const ecart = d.dj ? `, ${Math.abs(d.dj)} jour${Math.abs(d.dj) > 1 ? "s" : ""} d'écart` : "";
     const quoi = d.type === "pret" ? `Déjà compté dans l'échéance de prêt du ${esc(fmtDate(cdrPaye(d.b)))} (${esc(d.part)} : ${euros(d.a.amount)}).`
-      : `Déjà comptée : ${cdrLien(autre)} du ${esc(fmtDate(cdrPaye(autre)))}, même montant${d.dj ? `, ${Math.abs(d.dj)} jour${Math.abs(d.dj) > 1 ? "s" : ""} d'écart` : ""}.`;
-    const fix = d.type === "pret" ? `<button class="btn small" data-cdr-suppr="${d.a.id}">Supprimer cette saisie</button>` : `<button class="btn small" data-cdr-fusion="${esc(cle)}">Garder une seule écriture</button>`;
+      : d.type === "absente" ? `Cette opération n'est plus sur le relevé ${esc(rapBanque(d.releve.banque) || "du compte")} du ${esc(fmtDate(d.releve.du))} au ${esc(fmtDate(d.releve.au))} : elle vient d'une lecture antérieure, et le relevé actuel compte déjà ce paiement.`
+      : d.type === "associe" ? `Payée par la société : ${cdrLien(autre)} du ${esc(fmtDate(cdrPaye(autre)))}${d.dj ? ` (${Math.abs(d.dj)} jour${Math.abs(d.dj) > 1 ? "s" : ""} après)` : ""}, ${euros(invTTC(autre))}. Elle ne passe donc pas par le compte courant.`
+      : d.type === "proche" ? `Déjà comptée : ${cdrLien(autre)} du ${esc(fmtDate(cdrPaye(autre)))}, ${euros(invTTC(autre))} au relevé (saisie : ${euros(invTTC(d.a))})${ecart}.`
+      : `Déjà comptée : ${cdrLien(autre)} du ${esc(fmtDate(cdrPaye(autre)))}, même montant${ecart}.`;
+    const fix = d.type === "pret" ? `<button class="btn small" data-cdr-suppr="${d.a.id}">Supprimer cette saisie</button>`
+      : d.type === "absente" ? `<button class="btn small" data-cdr-suppr="${d.b.id}">Supprimer cette écriture</button>`
+      : `<button class="btn small" data-cdr-fusion="${esc(cle)}">Garder une seule écriture</button>`;
     return `<div class="cdr-note warn">${quoi} Non comptée.<div class="cdr-acts">${fix}<button class="btn ghost small" data-cdr-pasdouble="${esc(cle)}">Ce n'est pas un doublon</button></div></div>`;
   }
   if (p.reglement && p.reglement.f) {
@@ -459,8 +487,10 @@ function wireResultat(c) {
   });
   on("[data-cdr-suppr]", (b) => {
     const v = state.invoices.find((x) => x.id === b.dataset.cdrSuppr); if (!v) return;
-    if (!confirm(`Supprimer la saisie « ${v.title || "Dépense"} » (${euros(v.amount)}) ? L'échéance de prêt du relevé compte déjà ce montant.`)) return;
-    state.invoices = state.invoices.filter((x) => x.id !== v.id); save(); render(); toast("Saisie supprimée.");
+    const absente = !!v.bankOpId;   // opération d'une lecture antérieure du relevé (seul cas où une écriture du relevé est proposée)
+    if (!confirm(absente ? `Supprimer l'écriture « ${v.title || "Dépense"} » (${euros(invTTC(v))}) ? Elle n'est plus sur le relevé, qui compte déjà ce paiement.`
+      : `Supprimer la saisie « ${v.title || "Dépense"} » (${euros(v.amount)}) ? L'échéance de prêt du relevé compte déjà ce montant.`)) return;
+    state.invoices = state.invoices.filter((x) => x.id !== v.id); save(); render(); toast(absente ? "Écriture supprimée." : "Saisie supprimée.");
   });
   on("[data-cdr-payee]", (b) => { if (cdrMarquerPayee(b.dataset.cdrPayee)) { save(); render(); toast("Facture marquée payée, reliée à son encaissement."); } });
   on("[data-cdr-payee-tout]", () => {

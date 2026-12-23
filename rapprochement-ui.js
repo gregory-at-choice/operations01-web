@@ -205,9 +205,18 @@ function rapFusionner(R, ecritureId, opId) {
   if (imp && imp.id !== m.id) {
     if (imp.direction === "recette") return false;   // jamais un encaissement
     if (!m.receiptUrl && imp.receiptUrl) { m.receiptUrl = imp.receiptUrl; m.noReceipt = false; ["bankFactureId", "bankFactureIds", "bankPieceIds", "fx"].forEach((k) => { if (imp[k]) m[k] = imp[k]; }); }
+    else if (m.receiptUrl && imp.receiptUrl) {
+      // Les deux portaient une pièce : celles de l'opération restent attachées, comme autres documents du même paiement.
+      const ids = (v) => [v.bankFactureId, v.receiptFileId, driveIdOf(v.receiptUrl || "")].concat(v.bankFactureIds || []).filter(Boolean);
+      const garde = new Set(ids(m)), plus = [...new Set(ids(imp))].filter((id) => !garde.has(id));
+      if (plus.length) m.bankFactureIds = (m.bankFactureIds || []).concat(plus);
+    }
     ["categoryName", "contactId", "accountId"].forEach((k) => { if (!m[k] && imp[k]) m[k] = imp[k]; });
     state.invoices = state.invoices.filter((x) => x.id !== imp.id);
   }
+  // Le montant payé est celui du relevé : une saisie à quelques centimes près le prend, au même taux de TVA.
+  const t = Math.abs(Number(op.montant) || 0);
+  if (m.direction === "depense" && t > 0 && Math.round(invTTC(m) * 100) !== Math.round(t * 100)) { const h = htAuTaux(t, m.vatRate || 0); m.amount = h.amount; m.vatRate = h.vatRate; }
   m.bankOpId = op.id; m.bankCompte = op._compte || m.bankCompte || ""; m.bankDetail = String(op.detail || "").slice(0, 200); m.payMode = "compte";
   if (!m.accountId) { const cid = state.bankMap[op._compte], acc = cid && companyAccounts(cid)[0]; if (acc) m.accountId = acc.id; }
   return true;

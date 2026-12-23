@@ -340,6 +340,19 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Doublons : montants voisins, payée par l'associé, opérations absentes du relevé (v191)
+
+**Montants voisins.** Une dépense saisie (à la main ou depuis sa facture) et une opération du relevé de la même catégorie, ou qui partagent un mot du libellé, datées à −3/+7 jours l'une de l'autre, sont un doublon même si les montants diffèrent de quelques centimes (au plus 0,15 € ou 1 %, `cdrProche`) : un taxi saisi 29,32 € et débité 29,20 €. C'est l'opération du relevé qui est comptée. « Garder une seule écriture » réunit les deux au montant du relevé : la saisie prend le TTC débité (HT recalculé à son taux) et garde ses pièces, auxquelles s'ajoutent celles de l'opération.
+
+**Payée par l'associé, débitée sur un compte de la société.** Une écriture notée payée par l'associé qui a la même dépense sur un relevé de la société (même montant ou montant voisin, mêmes règles de date et de libellé) n'est plus comptée deux fois : l'opération du relevé l'emporte, et l'écriture quitte le compte courant une fois réunie.
+
+**Opération absente du relevé.** Une écriture reliée à une opération qui n'existe plus dans les relevés chargés, alors qu'un relevé du même compte couvre sa date, vient d'une lecture antérieure du relevé (découpage différent d'une ligne, par exemple) : elle n'est pas comptée, et le détail propose « Supprimer cette écriture » ou « Ce n'est pas un doublon » (décision `ed:<écriture>|<opération>`). La détection tient compte des relevés chargés (`cdrCle`).
+
+**Lien de corrections.**
+- `f` réunit aussi une saisie et une opération de montants voisins ; la fenêtre indique « au montant du relevé (saisie : …) » et « hors du compte courant » pour une écriture payée par l'associé. Quand l'écriture de l'opération a déjà un justificatif, celui de la saisie s'ajoute au lieu d'être perdu.
+- `x: [[écriture]]` retire une écriture dont l'opération n'est plus sur le relevé de son compte. Refusé si l'opération est toujours sur le relevé, si aucun relevé du compte ne couvre sa date, ou si l'écriture n'est reliée à aucune opération.
+- La section « Doublons réunis » s'ouvre d'office et donne le montant compté une seule fois.
+
 ## Achat immobilisé par lien de corrections (v190)
 
 `im: [[id, années, mise en service, intitulé]]` immobilise une dépense : une écriture (citée par son identifiant ou par l'opération du relevé qui la porte), ou une opération que le même lien importe (`o`). L'écriture prend `amort = { years, start }` : elle sort du compte de résultat, seules ses dotations y entrent, sur sa base HT, celle que la TVA du même lien (`tv`) lui laisse. La mise en service et l'intitulé sont facultatifs (par défaut, la date de l'écriture et son intitulé). Un achat payé en plusieurs fois (acompte puis solde) se décrit par une ligne par paiement, avec la même mise en service. Le montant payé ne change pas.
