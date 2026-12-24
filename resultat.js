@@ -103,6 +103,7 @@ function cdrInternes(L) {
 // Montant à quelques centimes près (une saisie arrondie, une TVA recalculée) : 15 centimes, ou 1 % du montant.
 // Alors, et pour une dépense notée payée par l'associé, il faut de plus le même fournisseur ou la même catégorie, à une
 // semaine au plus ; l'écriture du relevé est gardée (son montant est celui payé), l'autre écartée.
+// La même catégorie ne suffit pas si chacune a son propre reçu, lu, de deux commerçants sans rien de commun.
 // C : opération du relevé importée d'une lecture antérieure, qui n'est plus sur le relevé actuel du même compte couvrant
 // sa date : le relevé actuel compte déjà ce paiement (souvent autrement découpé : « 3 PAIEMENTS COFIROUTE »).
 // Chaque écriture n'entre que dans une paire, la plus proche. « ed:A|opération » (Rapprochement) : pas un doublon.
@@ -113,7 +114,7 @@ function cdrDoublons(L, internes) {
   const B0 = L.filter((v) => v.bankOpId && v.direction === "depense" && !internes[v.id] && compte(v));
   const rels = typeof banqueReleves === "function" ? banqueReleves().filter((r) => r.compte && r.du && r.au) : [];
   const ids = rels.length ? new Set(banqueOps().map((o) => o.id)) : null;
-  const paires = [], absentes = new Set();
+  const paires = [], absentes = new Set(), emDe = (v) => (typeof factureEmetteurDe === "function" ? factureEmetteurDe(v) : "");
   if (ids) B0.forEach((b) => {
     if (ids.has(b.bankOpId) || dec["ed:" + b.id + "|" + b.bankOpId]) return;
     const j = cdrJour(b), r = j && rels.find((x) => x.compte === b.bankCompte && x.du <= j && j <= x.au);
@@ -121,7 +122,7 @@ function cdrDoublons(L, internes) {
   });
   const B = B0.filter((b) => !absentes.has(b.id));
   A.forEach((a) => {
-    const da = cdrPaye(a), motsA = new Set(cdrMots((a.title || "") + " " + (typeof factureEmetteurDe === "function" ? factureEmetteurDe(a) : "")));
+    const da = cdrPaye(a), emA = emDe(a), motsA = new Set(cdrMots((a.title || "") + " " + emA));
     const numA = (/(\d{9,})/.exec(a.title || "") || [])[1] || "", asso = a.payMode === "associe";
     const pretA = /pr[eê]t|emprunt|int[ée]r[eê]t|assurance/i.test((a.title || "") + " " + (a.categoryName || ""));
     B.forEach((b) => {
@@ -137,7 +138,9 @@ function cdrDoublons(L, internes) {
       const meme = ttc(b) === ttc(a);
       if (!meme && !cdrProche(ttc(a), ttc(b))) return;
       const proche = dj >= -3 && dj <= 7;
-      const lie = (a.categoryName && a.categoryName === b.categoryName) || cdrMots((b.title || "") + " " + (b.bankDetail || "")).some((w) => motsA.has(w));
+      // Même catégorie ne suffit pas quand chacune a son propre reçu, de deux commerçants différents : deux achats distincts.
+      const emB = emDe(b), commun = cdrMots((b.title || "") + " " + (b.bankDetail || "") + " " + emB).some((w) => motsA.has(w));
+      const lie = commun || (a.categoryName && a.categoryName === b.categoryName && !(cdrMots(emA).length && cdrMots(emB).length));
       if (asso || !meme) { if (proche && lie) paires.push({ a, b, dj, type: asso ? "associe" : "proche", garder: b, ecarter: a, cle: b.id }); return; }
       const loin = ((dj > 7 && dj <= 45) || (dj < -3 && dj >= -20)) && lie;
       if (proche || loin) paires.push({ a, b, dj, type: "releve", garder: a, ecarter: b, cle: b.id });

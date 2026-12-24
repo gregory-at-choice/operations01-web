@@ -340,6 +340,10 @@ Les fenêtres de l'app alignent de nouveau le bouton de fermeture à droite.
 
 **Catégories en double.** Les catégories créées automatiquement prennent un identifiant fixe dérivé de leur nom (`catIdDe`), au lieu d'un identifiant aléatoire par appareil. Au démarrage, les catégories de même nom et de même nature sont fusionnées (enregistrement silencieux, sans toucher à `syncT`) ; les catégories sans nom ne sont pas touchées.
 
+## Doublons : deux reçus de deux commerçants (v192)
+
+Deux dépenses de la même catégorie, à quelques jours et quelques centimes l'une de l'autre, ne sont plus prises pour un doublon quand chacune a son propre reçu, lu, et que les deux commerçants n'ont rien en commun (ni dans l'intitulé, ni dans le libellé du relevé, ni sur le reçu) : deux petits-déjeuners dans deux villes sont deux achats. La catégorie seule ne suffit alors plus à les relier ; un mot en commun, si. Sans reçu lu d'un côté ou de l'autre, rien ne change.
+
 ## Doublons : montants voisins, payée par l'associé, opérations absentes du relevé (v191)
 
 **Montants voisins.** Une dépense saisie (à la main ou depuis sa facture) et une opération du relevé de la même catégorie, ou qui partagent un mot du libellé, datées à −3/+7 jours l'une de l'autre, sont un doublon même si les montants diffèrent de quelques centimes (au plus 0,15 € ou 1 %, `cdrProche`) : un achat saisi 18,40 € et débité 18,30 €. C'est l'opération du relevé qui est comptée. « Garder une seule écriture » réunit les deux au montant du relevé : la saisie prend le TTC débité (HT recalculé à son taux) et garde ses pièces, auxquelles s'ajoutent celles de l'opération.
