@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v193";
+const APP_VERSION = "v194";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -2135,6 +2135,13 @@ function renderMissions() {
     const st = missionStart(m), la = missionLast(m);
     return `Début ${st ? esc(fmtDate(st)) : "—"} · Dernier ${la ? esc(fmtDate(la)) : "—"}`;
   };
+  // Tâches à réaliser : toutes, puis celles à finir d'ici dimanche (retards compris).
+  const aFaire = (m) => {
+    const n = missionTodo(m);
+    if (!n.total) return '<span class="pm-alert none">Aucune tâche à réaliser</span>';
+    return `<span class="pm-alert todo"><b>${n.total}</b> tâche${n.total > 1 ? "s" : ""} à réaliser</span>
+      <span class="pm-alert ${n.retard ? "late" : n.semaine ? "soon" : "none"}"><b>${n.semaine}</b> à faire cette semaine${n.retard ? `, dont <b>${n.retard}</b> en retard` : ""}</span>`;
+  };
 
   if (missionView === "kanban") {
     const cols = STATUSES.map((st, idx) => {
@@ -2145,6 +2152,7 @@ function renderMissions() {
           <div class="kb-title-row"><span class="grow">${esc(m.title || "Nouveau projet")}</span>${run ? '<span class="run-dot" title="Chronomètre en cours"></span>' : ""}</div>
           <div class="kb-meta">${meta(m)}</div>
           <div class="kb-meta">${dates(m)}</div>
+          <div class="ms-todo">${aFaire(m)}</div>
           <div class="kb-actions">
             <button class="btn ghost small" data-open-mission="${m.id}">Ouvrir</button>
             <span class="grow"></span>
@@ -2169,7 +2177,8 @@ function renderMissions() {
           ${run ? '<span class="run-dot" title="Chronomètre en cours"></span>' : ""}
           <span class="badge ${m.statusCode}">${statusLabel(m.statusCode)}</span></div>
         <div class="r-sub">${meta(m)}</div>
-        <div class="r-sub">${dates(m)}</div></div></div>`;
+        <div class="r-sub">${dates(m)}</div>
+        <div class="ms-todo">${aFaire(m)}</div></div></div>`;
   };
   // Les projets terminés sont mis à part, dans un volet replié en bas de la liste ; chaque
   // groupe garde le tri choisi.
@@ -2193,6 +2202,12 @@ let projectTab = "resume", projectTabFor = null;
 const PROJECT_TABS = [["resume", "Résumé"], ["gestion", "Gestion de projet"], ["chrono", "Chronologie"], ["courrier", "Correspondance"], ["journal", "Journal de bord"]];
 
 function projectTasks(m) { return state.tasks.filter((t) => t.missionId === m.id); }
+// Tâches ouvertes d'un projet : total, à finir avant la fin de la semaine (dimanche compris, retards compris), en retard.
+function missionTodo(m) {
+  const today = todayISO(), lundi = localISO(weekInterval(new Date()).end);   // lundi suivant, exclu
+  const ouvertes = projectTasks(m).filter((t) => !taskDone(t)), datees = ouvertes.filter((t) => t.dueDate);
+  return { total: ouvertes.length, semaine: datees.filter((t) => t.dueDate < lundi).length, retard: datees.filter((t) => t.dueDate < today).length };
+}
 // ---- Administration des tâches façon Jira : clé, priorité, type, sous-tâches, dépendances, étiquettes,
 //      commentaires datés, historique des changements. ----
 const taskPriority = (t) => TASK_PRIORITIES.find((p) => p[0] === t.priority) || TASK_PRIORITIES[1];

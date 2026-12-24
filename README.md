@@ -765,6 +765,13 @@ publié sa clé publique dans le fichier assistant (`push.publicKey`).
 - « Tester » affiche une bannière locale ; « Désactiver ici » retire l'appareil ; les autres appareils
   abonnés sont listés et peuvent être retirés.
 
+## Projets : tâches à réaliser sur chaque carte (v194)
+
+Dans **Projets**, en liste comme en Kanban, chaque carte indique le nombre de **tâches à réaliser**
+(toutes celles qui ne sont pas terminées) et le nombre de tâches **à faire cette semaine** : échéance au
+plus tard dimanche, **retards compris**, avec le nombre de retards (« 5 à faire cette semaine, dont 2 en
+retard »). Les tâches sans échéance ne comptent que dans le premier nombre. Calcul : `missionTodo`.
+
 ## Journal de bord : un fichier .md par projet
 
 Chaque projet a un onglet **Journal de bord**. Le journal est un fichier `.md` sur le Drive, lisible

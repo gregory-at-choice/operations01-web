@@ -1275,3 +1275,11 @@ label.field[hidden] { display: none; }
   .tr-barre button { min-height: 40px; }
   .tr-styles { flex: 1 1 auto; } .tr-styles button { flex: 1 1 auto; padding: 0 8px; } .tr-formes button { min-width: 44px; }
 }
+
+/* v194 : tâches à réaliser sur les cartes de projet */
+.ms-todo { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.ms-todo .pm-alert { font-weight: 500; padding: 3px 10px; }
+.ms-todo .pm-alert b { font-weight: 700; }
+.pm-alert.todo { background: rgba(24,193,216,.14); color: #0e7f90; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ms-todo .pm-alert.todo { color: #5fd6e8; } :root:not([data-theme="light"]) .ms-todo .pm-alert.late { color: #f08c8c; } :root:not([data-theme="light"]) .ms-todo .pm-alert.soon { color: #e9db65; } }
+:root[data-theme="dark"] .ms-todo .pm-alert.todo { color: #5fd6e8; } :root[data-theme="dark"] .ms-todo .pm-alert.late { color: #f08c8c; } :root[data-theme="dark"] .ms-todo .pm-alert.soon { color: #e9db65; }
