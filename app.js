@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v192";
+const APP_VERSION = "v193";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -581,7 +581,7 @@ function render() {
   // les autres écrans restent accessibles.
   // Saisie en cours dans la zone de note du journal : on la retrouve au même endroit après le redessin
   // (le texte lui-même est restauré depuis le brouillon conservé sur l'appareil).
-  const ae0 = document.activeElement, keepNote = ae0 && ae0.dataset && ae0.dataset.jnText !== undefined ? { sel: [ae0.selectionStart, ae0.selectionEnd], top: ae0.scrollTop } : null;
+  const ae0 = document.activeElement, keepNote = ae0 && ae0.dataset && ae0.dataset.jnText !== undefined && content.contains(ae0) ? { m: ae0.dataset.m, sel: TexteRiche.curseur(ae0) } : null;
   try {
     renderNav();
     content.innerHTML = sec.fn();
@@ -589,7 +589,7 @@ function render() {
     apercuHydrate(content);
     renderNotifBell();
     applyFocus(content);
-    if (keepNote) { const ta = content.querySelector("[data-jn-text]"); if (ta) { try { ta.focus({ preventScroll: true }); ta.setSelectionRange(keepNote.sel[0], keepNote.sel[1]); ta.scrollTop = keepNote.top; } catch (e) {} } }
+    if (keepNote) { const ed = content.querySelector("[data-jn-text]"); if (ed && ed.dataset.m === keepNote.m) { try { TexteRiche.placer(ed, keepNote.sel); } catch (e) {} } }
   } catch (e) {
     reportError(e, "affichage de « " + sec.label + " »");
     try { renderNav(); } catch (e2) {}
@@ -1044,6 +1044,8 @@ function mdInline(t) {
   t = t.replace(/__([^_]+)__/g, "<strong>$1</strong>");
   t = t.replace(/(^|[^*\w])\*([^*\n]+)\*/g, "$1<em>$2</em>");
   t = t.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+  // gras, italique et souligné écrits en balises (journal de bord)
+  ["b", "i", "u"].forEach((b) => { t = t.replace(new RegExp(`&lt;${b}&gt;([\\s\\S]*?)&lt;/${b}&gt;`, "g"), `<${b}>$1</${b}>`); });
   // l'URL peut contenir un niveau de parenthèses (liens Wikipédia, etc.)
   t = t.replace(/!\[([^\]]*)\]\(((?:[^()\s]|\([^()]*\))+)\)/g, (m, alt, url) => {
     const u = url.replace(/&amp;/g, "&");
@@ -1071,6 +1073,8 @@ function mdToHtml(src) {
   // $...$ : règle prudente — pas d'espace collé aux délimiteurs, pas de retour à la
   // ligne, et pas de chiffre juste avant (pour ne pas capturer un montant en dollars)
   s = s.replace(/(^|[^\w$])\$(?!\s)([^$\n]*[^\s$])\$(?!\w)/g, (m, pre, tex) => { maths.push({ tex, display: false }); return `${pre}\uE000M${maths.length - 1}\uE000`; });
+  // 4) caractères précédés d'une barre oblique inverse : à lire tels quels (\* n'ouvre pas d'italique)
+  s = s.replace(/\\([\\*#<])/g, (m, c) => `\uE000E${c.charCodeAt(0)}\uE000`);
   s = esc(s);
   const lines = s.split("\n");
   const out = [];
@@ -1122,8 +1126,9 @@ function mdToHtml(src) {
       && !/^\uE000[CD]\d+\uE000$/.test(lines[i].trim())) { buf.push(lines[i]); i++; }
     if (buf.length) out.push(`<p>${mdInline(buf.join("\n")).replace(/\n/g, "<br/>")}</p>`);
   }
-  return out.join("\n").replace(/\uE000([CIDM])(\d+)\uE000/g, (m, kind, n) => {
+  return out.join("\n").replace(/\uE000([CIDME])(\d+)\uE000/g, (m, kind, n) => {
     const k = Number(n);
+    if (kind === "E") return esc(String.fromCharCode(k));
     if (kind === "C") return `<pre><code>${esc(blocks[k])}</code></pre>`;
     if (kind === "I") return `<code>${esc(inlines[k])}</code>`;
     const f = maths[k] || { tex: "", display: false };
@@ -1421,6 +1426,7 @@ if (typeof speechSynthesis !== "undefined" && "onvoiceschanged" in speechSynthes
 function mdToPlain(src) {
   return String(src || "").replace(/\r/g, "")
     .replace(/```[\s\S]*?```/g, "\n")
+    .replace(/<\/?[biu]>/g, "").replace(/\\([\\*#<])/g, (m, c) => (c === "*" ? " " : c === "<" ? "‹" : c))
     .replace(/<[^>]+>/g, " ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
@@ -2500,9 +2506,9 @@ let journalFilter = "tous";
 const JN_DRAFT_KEY = "op01_jn_drafts";
 function journalDrafts() { try { return JSON.parse(localStorage.getItem(JN_DRAFT_KEY) || "{}") || {}; } catch (e) { return {}; } }
 function journalDraft(mid) { return journalDrafts()[mid] || null; }
-function saveJournalDraft(mid, text, at) {
+function saveJournalDraft(mid, text, at, rich) {
   const all = journalDrafts();
-  if (String(text || "").trim()) all[mid] = { text, at: at || "", savedAt: Date.now() }; else delete all[mid];
+  if (String(text || "").trim()) { all[mid] = { text, at: at || "", savedAt: Date.now() }; if (rich) all[mid].rich = true; } else delete all[mid];
   try { localStorage.setItem(JN_DRAFT_KEY, JSON.stringify(all)); } catch (e) {}
 }
 const journalStatus = {};   // par projet : dernier résultat d'écriture du fichier et vérification du rangement
@@ -2512,6 +2518,7 @@ function journalLog(mid, type, text, ref, opts) {
   if (!mid || !text || !findMission(mid)) return null;
   state.journalEntries = state.journalEntries || [];
   const e = { id: uid(), missionId: mid, at: (opts && opts.at) || new Date().toISOString(), type: type || "note", text: String(text).trim(), auto: !(opts && opts.manual), ref: ref || null, createdAt: Date.now() };
+  if (opts && opts.rich) e.rich = true;   // note mise en forme : voir texte-riche.js
   state.journalEntries.push(e);
   scheduleJournalWrite(mid);
   return e;
@@ -2530,6 +2537,8 @@ function journalMarkdown(m) {
   es.forEach((e) => {
     const d = journalDay(e.at);
     if (d !== day) { day = d; lines.push(`## ${journalLongDay(d)}`, ""); }
+    // Note mise en forme de plusieurs lignes, ou qui commence par un titre : l'heure, puis la note sous elle.
+    if (e.rich && /^##? |\n/.test(e.text || "")) { lines.push(`- **${journalTime(e.at)}** ${journalIcon(e.type)}${e.ref && e.ref.url ? ` [ouvrir](${e.ref.url})` : ""} _(note)_`, "", ...TexteRiche.enMarkdown(e.text), ""); return; }
     const txt = String(e.text || "").split("\n");
     lines.push(`- **${journalTime(e.at)}** ${journalIcon(e.type)} ${txt[0]}${e.ref && e.ref.url ? ` — [ouvrir](${e.ref.url})` : ""}${e.auto || (e.ref && e.ref.kind === "doc") ? "" : " _(note)_"}`);
     txt.slice(1).forEach((l) => lines.push(`  ${l}`));
@@ -2626,11 +2635,36 @@ async function createJournal(m, name, dossier) {
   } catch (e) { journalStatus[m.id] = { ok: false, err: (e && e.message) || String(e) }; toast("Création impossible : " + ((e && e.message) || e)); }
   render();
 }
+// Modifier une note déjà consignée : le même éditeur, dans une fenêtre qui ne se ferme pas par mégarde.
+function openJournalEdit(e) {
+  const ov = showModal(`<div class="modal-head"><strong class="grow">Modifier la note</strong><button class="btn ghost small" data-jn-ferme aria-label="Fermer">✕</button></div>
+    ${TexteRiche.editeur("data-jn-modif", TexteRiche.depuisTexte(e.text, e.rich), "", "Note du journal")}
+    <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-jn-ferme>Annuler</button><button class="btn" data-jn-garde>Enregistrer</button></div>`);
+  ov.querySelector(".modal").classList.add("jn-modale");
+  const ed = ov.querySelector("[data-jn-modif]"), lu = () => TexteRiche.versTexte(TexteRiche.lignesDe(ed), true), avant = JSON.stringify(lu());
+  const quitter = () => { if (JSON.stringify(lu()) === avant || confirm("Abandonner les modifications ?")) closeModal(); };
+  ov.addEventListener("click", (ev) => { if (ev.target === ov) { ev.stopImmediatePropagation(); quitter(); } }, true);
+  ov.querySelectorAll("[data-jn-ferme]").forEach((b) => b.onclick = quitter);
+  ov.querySelector("[data-jn-garde]").onclick = () => {
+    const t = lu(); if (!t.text.trim()) { toast("La note est vide"); return; }
+    // L'entrée est relue dans l'état : une synchronisation a pu la remplacer pendant la saisie.
+    const x = (state.journalEntries || []).find((y) => y.id === e.id); if (!x) { toast("Cette note a été retirée du journal sur un autre appareil"); return; }
+    if (JSON.stringify(t) !== avant) { x.text = t.text; if (t.riche) x.rich = true; else delete x.rich; scheduleJournalWrite(x.missionId); save(); }
+    closeModal(); render();
+  };
+  TexteRiche.brancher(ed); TexteRiche.placer(ed);
+}
 // Une entrée longue (compte rendu de réunion) : première ligne visible, le reste déplié à la demande.
 function journalTextHtml(e) {
   const txt = String(e.text || ""), nl = txt.indexOf("\n");
-  if (nl < 0 || txt.length < 240) return `<div class="grow jn-text">${esc(txt)}</div>`;
-  return `<div class="grow jn-text"><details class="jn-more"><summary>${esc(txt.slice(0, nl))}</summary><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div></details></div>`;
+  if (e.rich) {
+    const ls = TexteRiche.depuisTexte(txt, true);
+    if (ls.length < 2 || ls.map(TexteRiche.brut).join("\n").length < 240) return `<div class="grow jn-text tr-texte">${TexteRiche.enHtml(ls)}</div>`;
+    return `<div class="grow jn-text"><details class="jn-more jn-suite"><summary class="tr-texte tr-tete-${ls[0].s}">${TexteRiche.ligneHtml(ls[0])}</summary><div class="tr-texte">${TexteRiche.enHtml(ls.slice(1))}</div></details></div>`;
+  }
+  const note = !e.auto && e.type === "note" ? " jn-note" : "";   // les notes écrites à la main sont en 12 pt, comme dans l'éditeur
+  if (nl < 0 || txt.length < 240) return `<div class="grow jn-text${note}">${esc(txt)}</div>`;
+  return `<div class="grow jn-text${note}"><details class="jn-more${note ? " jn-suite" : ""}"><summary>${esc(txt.slice(0, nl))}</summary><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div></details></div>`;
 }
 function renderProjectJournal(m) {
   const j = m.journal, st = journalStatus[m.id] || {};
@@ -2668,7 +2702,7 @@ function renderProjectJournal(m) {
   const now = new Date(); const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const draft = journalDraft(m.id);
   const form = `<div class="card jn-form"><div class="section-h" style="margin-top:0">Nouvelle entrée${draft ? ` <span class="muted" style="font-weight:400;font-size:12px">· brouillon conservé (${esc(journalTime(new Date(draft.savedAt).toISOString()))})</span>` : ""}</div>
-      <textarea data-jn-text data-autogrow data-m="${m.id}" rows="5" placeholder="Ce que je veux consigner : décision, appel, point d'étape, idée…">${draft ? esc(draft.text) : ""}</textarea>
+      ${TexteRiche.editeur(`data-jn-text data-m="${m.id}"`, draft ? TexteRiche.depuisTexte(draft.text, draft.rich) : [], "Ce que je veux consigner : décision, appel, point d'étape, idée…", "Nouvelle entrée du journal")}
       <div class="inline" style="flex-wrap:wrap;gap:8px;margin-top:8px"><input type="datetime-local" data-jn-at value="${esc((draft && draft.at) || local)}" style="width:auto"/><span class="muted" style="font-size:12px">Le texte est gardé sur cet appareil jusqu'à « Consigner », même si l'écran se redessine.</span><span class="grow"></span>${draft ? `<button class="btn ghost small" data-jn-discard="${m.id}">Effacer le brouillon</button>` : ""}<label class="btn secondary small" style="cursor:pointer" title="Joindre un document .md ou .txt : il devient un document de l'app et le journal en garde la trace">📎 Joindre un document<input type="file" accept=".md,.txt,.markdown,text/markdown,text/plain" data-jn-attach="${m.id}" style="display:none"/></label><button class="btn" data-jn-add="${m.id}">📝 Consigner</button></div></div>`;
   return `${head}${form}
     <div class="chip-row" style="margin:12px 0">${chips}</div>
@@ -4054,9 +4088,10 @@ async function loadAssistant() {
   assistantLoading = false;
   // Les estimations et le brief s'affichent dans plusieurs vues : on redessine,
   // sauf pendant une saisie.
-  const ae = document.activeElement;
-  if (!(ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || ""))) render();
+  if (!enSaisie()) render();
 }
+// Saisie en cours : un champ, ou l'éditeur du journal de bord.
+function enSaisie() { const ae = document.activeElement; return !!(ae && (/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || "") || ae.isContentEditable)); }
 const estimationOf = (taskId) => (assistantStore && assistantStore.estimations && assistantStore.estimations[taskId]) || null;
 const briefOf = () => (assistantStore && assistantStore.brief) || null;
 // Accepter l'estimation : la tâche prend la valeur, et le fichier (relu juste
@@ -9982,12 +10017,12 @@ function wire() {
   c.querySelectorAll("[data-jn-move]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.jnMove); if (m) openJournalDialog(m, "move"); });
   c.querySelectorAll("[data-jn-regen]").forEach((b) => b.onclick = () => { writeJournal(b.dataset.jnRegen); toast("Fichier en cours de réécriture…"); });
   c.querySelectorAll("[data-jn-read]").forEach((b) => b.onclick = () => { const id = b.dataset.jnRead; state.readerCurrent = id; reader.kind = "md"; saveReader(); save({ silent: true }); go("reader"); ensureDocText(id); });
-  c.querySelectorAll("[data-jn-text]").forEach((ta) => { const keep = () => { const at = c.querySelector("[data-jn-at]"); saveJournalDraft(ta.dataset.m, ta.value, at ? at.value : ""); }; ta.addEventListener("input", keep); const at = c.querySelector("[data-jn-at]"); if (at) at.addEventListener("change", keep); });
+  c.querySelectorAll("[data-jn-text]").forEach((ed) => { const keep = () => { const at = c.querySelector("[data-jn-at]"), t = TexteRiche.versTexte(TexteRiche.lignesDe(ed)); saveJournalDraft(ed.dataset.m, t.text, at ? at.value : "", t.riche); }; TexteRiche.brancher(ed, keep); const at = c.querySelector("[data-jn-at]"); if (at) at.addEventListener("change", keep); });
   c.querySelectorAll("[data-jn-discard]").forEach((b) => b.onclick = () => { if (!confirm("Effacer le brouillon non consigné ?")) return; saveJournalDraft(b.dataset.jnDiscard, "", ""); render(); });
   c.querySelectorAll("[data-jn-attach]").forEach((inp) => inp.onchange = () => { const f = inp.files && inp.files[0], m = findMission(inp.dataset.jnAttach); if (!f || !m) return; const r = new FileReader(); r.onload = () => attachJournalDoc(m, f.name, String(r.result || "")); r.readAsText(f); });
-  c.querySelectorAll("[data-jn-add]").forEach((b) => b.onclick = () => { const ta = c.querySelector("[data-jn-text]"), at = c.querySelector("[data-jn-at]"); const txt = ((ta && ta.value) || "").trim(); if (!txt) { toast("Écris d'abord ta note"); if (ta) ta.focus(); return; } const when = at && at.value ? new Date(at.value).toISOString() : new Date().toISOString(); journalLog(b.dataset.jnAdd, "note", txt, null, { manual: true, at: when }); saveJournalDraft(b.dataset.jnAdd, "", ""); save(); render(); toast("Consigné ✓"); });
+  c.querySelectorAll("[data-jn-add]").forEach((b) => b.onclick = () => { const ed = c.querySelector("[data-jn-text]"), at = c.querySelector("[data-jn-at]"); const t = ed ? TexteRiche.versTexte(TexteRiche.lignesDe(ed), true) : { text: "" }; if (!t.text.trim()) { toast("Écris d'abord ta note"); if (ed) ed.focus(); return; } const when = at && at.value ? new Date(at.value).toISOString() : new Date().toISOString(); journalLog(b.dataset.jnAdd, "note", t.text, null, { manual: true, at: when, rich: t.riche }); saveJournalDraft(b.dataset.jnAdd, "", ""); save(); render(); toast("Consigné ✓"); });
   c.querySelectorAll("[data-jn-del]").forEach((b) => b.onclick = () => { const i = (state.journalEntries || []).findIndex((e) => e.id === b.dataset.jnDel); if (i < 0) return; if (!confirm("Retirer cette entrée du journal ?")) return; const e = state.journalEntries.splice(i, 1)[0]; scheduleJournalWrite(e.missionId); save(); render(); });
-  c.querySelectorAll("[data-jn-edit]").forEach((b) => b.onclick = () => { const e = (state.journalEntries || []).find((x) => x.id === b.dataset.jnEdit); if (!e) return; const v = prompt("Modifier la note", e.text); if (v == null || !v.trim()) return; e.text = v.trim(); scheduleJournalWrite(e.missionId); save(); render(); });
+  c.querySelectorAll("[data-jn-edit]").forEach((b) => b.onclick = () => { const e = (state.journalEntries || []).find((x) => x.id === b.dataset.jnEdit); if (e) openJournalEdit(e); });
   c.querySelectorAll("[data-jn-open]").forEach((r) => r.onclick = (ev) => { if (ev.target.closest("button, a, summary, details")) return; const k = r.dataset.jnOpen, id = r.dataset.jnId; if (k === "task" && state.tasks.some((t) => t.id === id)) openTask(id); else if (k === "action" && state.actions.some((a) => a.id === id)) openDetail("actions", id); else if (k === "recording" && (state.recordings || []).some((r) => r.id === id)) openDetail("reunions", id); else if (k === "doc" && id) openJournalDoc(id); else if (k === "event") go("atraiter"); });
   c.querySelectorAll("[data-goto-gestion]").forEach((r) => r.onclick = () => { projectTab = "gestion"; render(); });
   c.querySelectorAll("[data-project-timer]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.projectTimer); if (!m) return; startProjectTimer(m, null); save(); render(); toast("Chrono lancé sur le projet ▶"); });
@@ -10873,8 +10908,7 @@ const PULL_VISIBLE = 20000, PULL_HIDDEN = 2 * 60000;
 let lastPull = 0;
 async function pullRemote() {
   if (!(window.DriveSync && DriveSync.refresh && DriveSync.isConnected())) return;
-  const ae = document.activeElement;
-  if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || "")) return;
+  if (enSaisie()) return;
   lastPull = Date.now();
   try { await DriveSync.refresh(state); } catch (e) {}
 }
@@ -10894,8 +10928,7 @@ let lastActivity = Date.now();
 if (window.DriveSync && DriveSync.setSilentGate) DriveSync.setSilentGate(() => {
   if (document.visibilityState === "hidden") return true;
   if (document.getElementById("modalOverlay")) return false;
-  const ae = document.activeElement;
-  if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName || "")) return false;
+  if (enSaisie()) return false;
   return Date.now() - lastActivity > 20000;
 });
 // Dans Finances, on retient aussi l'onglet et la pièce ou l'opération ouverte : après un

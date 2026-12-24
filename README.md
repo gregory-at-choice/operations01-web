@@ -792,6 +792,20 @@ dans **Documents** (avec la lecture à voix haute) et avec n'importe quel édite
 - **Lecture** : « Lire » ouvre le journal dans Documents ; il y figure dans la liste de lecture,
   marqué 📓, sans bouton de suppression. « ↗ Drive » l'ouvre sur le Drive.
 
+**Mise en forme des notes (v193).** L'éditeur du journal (`texte-riche.js`) propose trois styles de
+ligne, en police Ubuntu : **Titre** (16 pt, gras), **Sous-titre** (14 pt, gras) et **Paragraphe** (12 pt),
+plus **gras**, *italique* et <u>souligné</u> (boutons G, I, S, ou ⌘B, ⌘I, ⌘U). Entrée après un titre
+revient au paragraphe. Le même éditeur sert à modifier une note déjà consignée (✎).
+
+- **Enregistrement.** La note reste du texte dans `journalEntries` : une ligne par bloc, « # » titre,
+  « ## » sous-titre, `**gras**`, `*italique*`, `<u>souligné</u>`, avec `rich: true` sur l'entrée. Une note
+  sans mise en forme est gardée telle quelle, sans marque ni drapeau : les anciennes notes et les anciens
+  brouillons ne changent pas.
+- **Collage** (Word, Google Docs, page web) : seuls les titres, le gras, l'italique et le souligné sont
+  repris ; les listes deviennent des puces ; couleurs, polices, images et scripts sont écartés.
+- **Fichier .md** : les titres d'une note s'écrivent `###` et `####`, sous le titre du jour.
+- Le poids du paragraphe se règle en un seul endroit : `.tr-texte { font-weight }` dans `styles.css`.
+
 **Joindre un document au journal (v158).** Dans l'onglet Journal de bord, « 📎 Joindre un document »
 accepte un fichier `.md` ou `.txt` (dossier projet, compte rendu, cahier des charges) : il devient un
 document de l'app (rubrique Documents, lisible et lu à voix haute), et le journal garde une entrée
