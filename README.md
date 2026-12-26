@@ -813,6 +813,13 @@ revient au paragraphe. Le même éditeur sert à modifier une note déjà consig
 - **Fichier .md** : les titres d'une note s'écrivent `###` et `####`, sous le titre du jour.
 - Le poids du paragraphe se règle en un seul endroit : `.tr-texte { font-weight }` dans `styles.css`.
 
+**Journal du jour, tous projets (v195).** Dans **Projets**, la vue **Journal** (à côté de Liste et Kanban)
+réunit les notes de tous les projets pour une date, regroupées par projet et dans l'ordre des heures.
+« ‹ » et « › » vont au jour précédent ou suivant qui contient des notes ; le champ de date mène à n'importe
+quel jour. **Notes** montre ce qui a été écrit (notes, documents joints, comptes rendus de réunion) ;
+**Tout** ajoute les entrées automatiques (temps, tâches, messages…). Le nom d'un projet ouvre son journal,
+et ✎ modifie la note sur place.
+
 **Joindre un document au journal (v158).** Dans l'onglet Journal de bord, « 📎 Joindre un document »
 accepte un fichier `.md` ou `.txt` (dossier projet, compte rendu, cahier des charges) : il devient un
 document de l'app (rubrique Documents, lisible et lu à voix haute), et le journal garde une entrée

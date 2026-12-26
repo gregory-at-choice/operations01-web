@@ -478,7 +478,7 @@ label.field.inline-check > span { margin-bottom: 0; }
 .inline { display: flex; gap: 10px; align-items: center; }
 .inline > .grow { flex: 1; min-width: 0; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
+.chip { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 999px; padding: 6px 12px; cursor: pointer; font-size: 14px; }
 .chip.active { background: var(--primary); color: #fff; border-color: var(--primary); }
 @media (max-width: 720px) { .chip { padding: 5px 11px; font-size: 13px; } }
 
@@ -1283,3 +1283,34 @@ label.field[hidden] { display: none; }
 .pm-alert.todo { background: rgba(24,193,216,.14); color: #0e7f90; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ms-todo .pm-alert.todo { color: #5fd6e8; } :root:not([data-theme="light"]) .ms-todo .pm-alert.late { color: #f08c8c; } :root:not([data-theme="light"]) .ms-todo .pm-alert.soon { color: #e9db65; } }
 :root[data-theme="dark"] .ms-todo .pm-alert.todo { color: #5fd6e8; } :root[data-theme="dark"] .ms-todo .pm-alert.late { color: #f08c8c; } :root[data-theme="dark"] .ms-todo .pm-alert.soon { color: #e9db65; }
+
+/* v195 : journal du jour, tous projets */
+.jour-barre { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.jour-nav { gap: 8px; }
+.jour-nav input[type="date"] { width: auto; }
+.jour-nav .btn:disabled { opacity: .35; cursor: default; }
+.jour-date { font-size: 20px; font-weight: 700; margin: 20px 0 4px; }
+.jour-date .muted { font-size: 14px; font-weight: 400; margin-left: 6px; }
+.jour-projet { margin-top: 16px; }
+.jour-tete { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.jour-titre { border: 0; background: none; padding: 4px 0; margin: 0; font: inherit; font-weight: 700; color: var(--text); text-align: left; }
+button.jour-titre { cursor: pointer; }
+button.jour-titre span { color: var(--muted); font-weight: 400; }
+button.jour-titre:hover { color: #0e7f90; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) button.jour-titre:hover { color: #5fd6e8; } }
+:root[data-theme="dark"] button.jour-titre:hover { color: #5fd6e8; }
+@media (max-width: 720px) { .jour-nav { width: 100%; } .jour-nav input[type="date"] { flex: 1 1 auto; min-width: 0; } .jour-nav .btn { min-height: 40px; min-width: 40px; } .jour-date .muted { display: block; margin: 2px 0 0; } }
+.vue-chips { flex-wrap: nowrap; flex: none; }
+.jour-nav .btn[data-jour]:not(.ghost) { justify-content: center; text-align: center; font-size: 18px; line-height: 1; min-width: 40px; min-height: 40px; }
+.jn-md.md-doc { box-shadow: none; border: 0; border-radius: 0; max-width: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) input:is([type="date"], [type="datetime-local"], [type="time"], [type="month"]) { color-scheme: dark; } }
+:root[data-theme="dark"] input:is([type="date"], [type="datetime-local"], [type="time"], [type="month"]) { color-scheme: dark; }
+/* Sur téléphone, le texte d'une note prend toute la largeur, sous l'heure et les boutons. */
+@media (max-width: 720px) {
+  .toolbar.nowrap .sort-ctl { min-width: 0; flex: 0 1 auto; } .toolbar.nowrap .sort-ctl select { max-width: 130px; }
+  .jn-row.manual, .jn-row:has(.jn-more) { flex-wrap: wrap; align-items: center; }
+  .jn-row.manual .jn-text, .jn-row:has(.jn-more) .jn-text { order: 9; flex: 1 0 100%; }
+  .jn-row.manual .jn-tag, .jn-row:has(.jn-more) .jn-tag { margin-left: auto; }
+  .jn-row.manual .jn-time, .jn-row:has(.jn-more) .jn-time { padding-top: 0; }
+  .jn-row.manual .btn.small, .jn-row:has(.jn-more) .btn.small { min-width: 36px; min-height: 32px; justify-content: center; }
+}

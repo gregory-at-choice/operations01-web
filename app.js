@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v194";
+const APP_VERSION = "v195";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -2107,7 +2107,7 @@ function renderMissions() {
         <span class="grow">${nbRunning} chronomètre(s) en cours</span>
         <button class="btn danger small" data-stop-all>■ Tout arrêter</button></div>`
     : "";
-  const viewChips = [["liste", "Liste"], ["kanban", "Kanban"]]
+  const viewChips = [["liste", "Liste"], ["kanban", "Kanban"], ["journal", "Journal"]]
     .map(([id, lbl]) => `<button class="chip ${missionView === id ? "active" : ""}" data-mview="${id}">${lbl}</button>`).join("");
   const sortOpts = MISSION_SORTS.map(([id, lbl]) => `<option value="${id}" ${missionSort === id ? "selected" : ""}>${lbl}</option>`).join("");
   // Sur mobile, les actions secondaires passent dans un menu « ⋯ » et le bouton
@@ -2119,10 +2119,11 @@ function renderMissions() {
       <span class="tb-actions desk-only">${actions}<button class="btn" data-add-mission>+ Nouveau projet</button></span>
       ${moreMenu(actions)}</div>
     <div class="toolbar nowrap" style="margin-bottom:12px">
-      <div class="chip-row">${viewChips}</div>
+      <div class="chip-row vue-chips">${viewChips}</div>
       <span class="grow"></span>
-      <label class="md-ctl sort-ctl"><span>Trier par</span>
-        <select id="missionSort" style="width:auto">${sortOpts}</select></label></div>`;
+      ${missionView === "journal" ? "" : `<label class="md-ctl sort-ctl"><span>Trier par</span>
+        <select id="missionSort" style="width:auto">${sortOpts}</select></label>`}</div>`;
+  if (missionView === "journal") return head + banner + renderJournalJour();
 
   const meta = (m) => {
     const n = (m.entries || []).length;
@@ -2681,6 +2682,45 @@ function journalTextHtml(e) {
   if (nl < 0 || txt.length < 240) return `<div class="grow jn-text${note}">${esc(txt)}</div>`;
   return `<div class="grow jn-text${note}"><details class="jn-more${note ? " jn-suite" : ""}"><summary>${esc(txt.slice(0, nl))}</summary><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div></details></div>`;
 }
+function journalRow(e, deplie) {
+  const ref = e.ref && e.ref.kind ? ` data-jn-open="${esc(e.ref.kind)}" data-jn-id="${esc(e.ref.id || "")}"` : "";
+  const texte = journalTextHtml(e);
+  return `<div class="jn-row ${e.auto ? "auto" : "manual"}"${ref}>
+      <span class="jn-time">${journalTime(e.at)}</span><span class="jn-ic">${journalIcon(e.type)}</span>
+      ${deplie ? texte.replace('<details class="jn-more', '<details open class="jn-more') : texte}
+      ${e.ref && e.ref.kind === "doc" && e.ref.url ? `<a class="btn ghost small" href="${esc(e.ref.url)}" target="_blank" rel="noopener" title="Ouvrir dans Drive">↗</a>` : ""}<span class="pm-tag jn-tag">${e.auto ? "auto" : e.ref && e.ref.kind === "doc" ? "document" : "note"}</span>
+      ${e.auto ? "" : `<button class="btn ghost small" data-jn-edit="${e.id}" title="Modifier">✎</button>`}
+      <button class="btn ghost small" data-jn-del="${e.id}" title="Retirer du journal">✕</button></div>`;
+}
+// ---- Journal du jour : les notes de tous les projets pour une date (Projets → Journal) ----
+let jourDate = "", jourTout = false;   // jourDate vide = aujourd'hui
+const journalEcrit = (e) => !e.auto || e.type === "reunion";   // notes, documents joints et comptes rendus ; le reste est automatique
+function renderJournalJour() {
+  const today = todayISO(), jour = jourDate || today, parJour = {};
+  (state.journalEntries || []).forEach((e) => { if (!e || !e.at) return; const d = journalDay(e.at), x = parJour[d] = parJour[d] || { ecrites: [], tout: [] }; x.tout.push(e); if (journalEcrit(e)) x.ecrites.push(e); });
+  const ici = parJour[jour] || { ecrites: [], tout: [] }, liste = jourTout ? ici.tout : ici.ecrites;
+  const jours = Object.keys(parJour).filter((d) => jourTout || parJour[d].ecrites.length).sort();
+  const avant = jours.filter((d) => d < jour).pop(), apres = jours.find((d) => d > jour);
+  const quoi = jourTout ? "entrée" : "note", s = (n) => (n > 1 ? "s" : "");
+  const groupes = {};
+  liste.slice().sort((a, b) => String(a.at).localeCompare(String(b.at)) || (a.createdAt || 0) - (b.createdAt || 0)).forEach((e) => { (groupes[e.missionId] = groupes[e.missionId] || []).push(e); });
+  const titre = (id) => { const m = findMission(id); return m ? m.title || "Nouveau projet" : "Projet supprimé"; };
+  const ids = Object.keys(groupes).sort((a, b) => titre(a).localeCompare(titre(b), "fr", { sensitivity: "base" }));
+  const corps = ids.map((id) => `<section class="jour-projet"><div class="jour-tete">${findMission(id) ? `<button class="jour-titre" data-jour-projet="${esc(id)}" title="Ouvrir le journal de ce projet">${esc(titre(id))} <span aria-hidden="true">›</span></button>` : `<span class="jour-titre">${esc(titre(id))}</span>`}<span class="pm-tag">${groupes[id].length}</span></div>
+      ${groupes[id].map((e) => journalRow(e, String(e.text || "").length < 3000 && !e.auto)).join("")}</section>`).join("");
+  const autres = ici.tout.length - ici.ecrites.length;
+  const vide = `<div class="center-empty">Aucune ${quoi} ce jour-là.<div class="inline" style="justify-content:center;flex-wrap:wrap;gap:8px;margin-top:12px">
+      ${avant ? `<button class="btn secondary small" data-jour="${avant}">‹ ${esc(journalLongDay(avant))}</button>` : ""}${apres ? `<button class="btn secondary small" data-jour="${apres}">${esc(journalLongDay(apres))} ›</button>` : ""}
+      ${!jourTout && autres ? `<button class="btn ghost small" data-jour-tout="1">Voir ${autres > 1 ? `les ${autres} entrées automatiques` : "l'entrée automatique"}</button>` : ""}</div></div>`;
+  return `<div class="card jour-barre">
+      <div class="inline jour-nav"><button class="btn secondary small" data-jour="${avant || ""}" ${avant ? "" : "disabled"} aria-label="Jour précédent avec des ${quoi}s" title="${avant ? esc(journalLongDay(avant)) : "Rien avant"}">‹</button>
+        <input type="date" data-jour-date value="${jour}" aria-label="Choisir un jour"/>
+        <button class="btn secondary small" data-jour="${apres || ""}" ${apres ? "" : "disabled"} aria-label="Jour suivant avec des ${quoi}s" title="${apres ? esc(journalLongDay(apres)) : "Rien après"}">›</button>
+        ${jour === today ? "" : `<button class="btn ghost small" data-jour="${today}">Aujourd'hui</button>`}</div>
+      <div class="chip-row"><button class="chip ${jourTout ? "" : "active"}" data-jour-tout="">Notes <span class="pm-tag">${ici.ecrites.length}</span></button><button class="chip ${jourTout ? "active" : ""}" data-jour-tout="1">Tout <span class="pm-tag">${ici.tout.length}</span></button></div></div>
+    <div class="jour-date">${esc(journalLongDay(jour))}${liste.length ? ` <span class="muted">${liste.length} ${quoi}${s(liste.length)} · ${ids.length} projet${s(ids.length)}</span>` : ""}</div>
+    ${corps || vide}`;
+}
 function renderProjectJournal(m) {
   const j = m.journal, st = journalStatus[m.id] || {};
   const all = journalEntries(m.id);
@@ -2693,13 +2733,7 @@ function renderProjectJournal(m) {
   list.forEach((e) => {
     const d = journalDay(e.at);
     if (d !== day) { day = d; html += `<div class="jn-day">${esc(journalLongDay(d))}</div>`; }
-    const ref = e.ref && e.ref.kind ? ` data-jn-open="${esc(e.ref.kind)}" data-jn-id="${esc(e.ref.id || "")}"` : "";
-    html += `<div class="jn-row ${e.auto ? "auto" : "manual"}"${ref}>
-      <span class="jn-time">${journalTime(e.at)}</span><span class="jn-ic">${journalIcon(e.type)}</span>
-      ${journalTextHtml(e)}
-      ${e.ref && e.ref.kind === "doc" && e.ref.url ? `<a class="btn ghost small" href="${esc(e.ref.url)}" target="_blank" rel="noopener" title="Ouvrir dans Drive">↗</a>` : ""}<span class="pm-tag jn-tag">${e.auto ? "auto" : e.ref && e.ref.kind === "doc" ? "document" : "note"}</span>
-      ${e.auto ? "" : `<button class="btn ghost small" data-jn-edit="${e.id}" title="Modifier">✎</button>`}
-      <button class="btn ghost small" data-jn-del="${e.id}" title="Retirer du journal">✕</button></div>`;
+    html += journalRow(e);
   });
   const placeTxt = !j ? "" : st.trashed ? `<span style="color:#d23c3c">Le fichier est à la corbeille du Drive.</span>`
     : !j.dossier ? "À la racine du Drive (aucun dossier demandé)."
@@ -10199,7 +10233,22 @@ function wire() {
   });
   c.querySelectorAll("[data-dur-zero]").forEach((b) => b.onclick = () => applyDuration(b, 0));
   c.querySelectorAll("[data-del-entry]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.m); if (!m) return; m.entries = m.entries.filter((e) => e.id !== b.dataset.delEntry); save(); render(); });
-  c.querySelectorAll("[data-mview]").forEach((b) => b.onclick = () => { missionView = b.dataset.mview; render(); });
+  c.querySelectorAll("[data-mview]").forEach((b) => b.onclick = () => { if (b.dataset.mview === "journal" && missionView !== "journal") jourDate = ""; missionView = b.dataset.mview; render(); });
+  // Journal du jour
+  const versJour = (d) => { jourDate = d === todayISO() ? "" : d; render(); };
+  c.querySelectorAll("[data-jour]").forEach((b) => b.onclick = () => { if (b.dataset.jour) versJour(b.dataset.jour); });
+  c.querySelectorAll("[data-jour-tout]").forEach((b) => b.onclick = () => { jourTout = !!b.dataset.jourTout; render(); });
+  c.querySelectorAll("[data-jour-projet]").forEach((b) => b.onclick = () => { projectTab = "journal"; projectTabFor = b.dataset.jourProjet; journalFilter = "tous"; openDetail("missions", b.dataset.jourProjet); });
+  const jd = c.querySelector("[data-jour-date]");
+  if (jd) {
+    // Au clavier, la date change à chaque chiffre : on attend la fin de la frappe pour ne pas l'interrompre.
+    let clavier = false, attente = null;
+    const aller = () => { clearTimeout(attente); if (document.contains(jd) && /^2\d{3}-/.test(jd.value) && jd.value !== (jourDate || todayISO())) versJour(jd.value); };
+    jd.onkeydown = (ev) => { clavier = true; if (ev.key === "Enter") aller(); };
+    jd.onpointerdown = () => { clavier = false; };
+    jd.onchange = () => { clearTimeout(attente); if (clavier) attente = setTimeout(aller, 1200); else aller(); };
+    jd.onblur = aller;
+  }
   const mSort = c.querySelector("#missionSort"); if (mSort) mSort.onchange = () => { missionSort = mSort.value; render(); };
   const dbox = c.querySelector("[data-done-box]"); if (dbox) dbox.ontoggle = () => { doneOpen = dbox.open; try { localStorage.setItem("op01_doneOpen", doneOpen ? "1" : "0"); } catch (e) {} };
   c.querySelectorAll("[data-mission-move]").forEach((b) => b.onclick = (ev) => {
