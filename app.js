@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v195";
+const APP_VERSION = "v196";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -542,13 +542,16 @@ const SECTIONS = [
 ].sort((a, b) => a.label.localeCompare(b.label, "fr", { sensitivity: "base" }));   // rubriques par ordre alphabétique
 const HOME_SECTION = "missions";
 let view = { section: HOME_SECTION, detailId: null };
+let journalLu = "";   // projet dont le journal de bord est ouvert en lecture
 function go(section) {
+  journalLu = "";
   if (section === "planning") { section = "rendezvous"; if (planningTab === "rdv") planningTab = "grille"; }
   if (section === "dashboard") { section = "finances"; financeTab = "tableau"; }   // ancien « Tableau de bord » : celui des Finances
   if (section === "actions") { section = "atraiter"; atTab = "actions"; }
   view = { section, detailId: null }; render();
 }
 function openDetail(section, id) {
+  journalLu = "";
   if (section === "actions") { section = "atraiter"; atTab = "actions"; id = "action:" + id; }   // les actions vivent dans « À traiter »
   view = { section, detailId: id }; render();
 }
@@ -800,6 +803,7 @@ const MD_FONTS = [
   { code: "hoefler", group: "Serif", label: "Hoefler Text", css: "'Hoefler Text', 'Times New Roman', Times, serif" },
   { code: "times", group: "Serif", label: "Times New Roman", css: "'Times New Roman', Times, serif" },
   // Sans serif
+  { code: "ubuntu", group: "Sans serif", label: "Ubuntu", css: "Ubuntu, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" },
   { code: "avenir", group: "Sans serif", label: "Avenir Next", css: "'Avenir Next', Avenir, 'Segoe UI', Roboto, sans-serif" },
   { code: "optima", group: "Sans serif", label: "Optima", css: "Optima, Candara, 'Segoe UI', sans-serif" },
   { code: "futura", group: "Sans serif", label: "Futura", css: "Futura, 'Century Gothic', 'Trebuchet MS', sans-serif" },
@@ -821,7 +825,8 @@ const MD_BGS = [
 const READER_KEY = "operations01_reader";   // préférences d'affichage (propres à l'appareil)
 const READER_CACHE = "operations01_readercache"; // copie locale des documents (lecture hors ligne)
 const READER_MAX = 4.5 * 1024 * 1024;
-function readerDefaults() { return { kind: "md", font: "newyork", bg: "blanc", customBg: "", size: 17, pdfZoom: 1 }; }
+// police: 2 — depuis la v196, Ubuntu par défaut ; un choix fait depuis est gardé.
+function readerDefaults() { return { kind: "md", font: "ubuntu", bg: "blanc", customBg: "", size: 17, pdfZoom: 1, police: 2 }; }
 let reader = loadReader();
 let readerLib = loadCache();      // [{id, name, size}] connus
 let readerBusy = false;           // chargement Drive en cours
@@ -829,7 +834,7 @@ let readerFetched = false;        // liste déjà demandée au Drive (évite de 
 function loadReader() {
   try {
     const r = JSON.parse(localStorage.getItem(READER_KEY) || "null");
-    if (r) return Object.assign(readerDefaults(), { kind: r.kind, font: r.font, bg: r.bg, customBg: r.customBg, size: r.size, pdfZoom: r.pdfZoom });
+    if (r) return Object.assign(readerDefaults(), { kind: r.kind, font: r.police === 2 && r.font ? r.font : "ubuntu", bg: r.bg, customBg: r.customBg, size: r.size, pdfZoom: r.pdfZoom });
   } catch (e) {}
   return readerDefaults();
 }
@@ -1701,6 +1706,7 @@ function ttsBarHtml() {
       <div class="grow" style="min-width:0"><div class="muted" style="font-size:11px">${tts.loading ? "Lecture du texte…" : esc(where)}</div><div class="tts-now">${c ? esc(c.t.slice(0, 140)) : ""}</div></div></div>`;
 }
 function ttsBar() {
+  mdVoix();   // boutons de la feuille de lecture, si elle est ouverte
   const host = document.getElementById("content"); if (!host) return;
   let el = document.getElementById("ttsBar");
   const html = ttsBarHtml();
@@ -2688,7 +2694,7 @@ function journalRow(e, deplie) {
   return `<div class="jn-row ${e.auto ? "auto" : "manual"}"${ref}>
       <span class="jn-time">${journalTime(e.at)}</span><span class="jn-ic">${journalIcon(e.type)}</span>
       ${deplie ? texte.replace('<details class="jn-more', '<details open class="jn-more') : texte}
-      ${e.ref && e.ref.kind === "doc" && e.ref.url ? `<a class="btn ghost small" href="${esc(e.ref.url)}" target="_blank" rel="noopener" title="Ouvrir dans Drive">↗</a>` : ""}<span class="pm-tag jn-tag">${e.auto ? "auto" : e.ref && e.ref.kind === "doc" ? "document" : "note"}</span>
+      ${e.ref && e.ref.kind === "doc" && e.ref.url ? `<a class="btn ghost small" href="${esc(e.ref.url)}" data-md="${esc(mdNomJoint(e))}" target="_blank" rel="noopener" title="Lire ce document">📖</a>` : ""}<span class="pm-tag jn-tag">${e.auto ? "auto" : e.ref && e.ref.kind === "doc" ? "document" : "note"}</span>
       ${e.auto ? "" : `<button class="btn ghost small" data-jn-edit="${e.id}" title="Modifier">✎</button>`}
       <button class="btn ghost small" data-jn-del="${e.id}" title="Retirer du journal">✕</button></div>`;
 }
@@ -2721,6 +2727,30 @@ function renderJournalJour() {
     <div class="jour-date">${esc(journalLongDay(jour))}${liste.length ? ` <span class="muted">${liste.length} ${quoi}${s(liste.length)} · ${ids.length} projet${s(ids.length)}</span>` : ""}</div>
     ${corps || vide}`;
 }
+// ---- Lecture du journal dans la page du projet (« Lire ») : le journal entier, mis en page, sans passer par Documents ----
+function journalTexteLu(e) {
+  const txt = String(e.text || ""), nl = txt.indexOf("\n");
+  if (e.rich) return `<div class="tr-texte">${TexteRiche.enHtml(TexteRiche.depuisTexte(txt, true))}</div>`;
+  if (nl > -1 && txt.length >= 240) return `<p class="jl-brut">${esc(txt.slice(0, nl))}</p><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div>`;
+  return `<p class="jl-brut">${esc(txt)}${e.ref && e.ref.kind === "doc" && e.ref.url ? ` <a href="${esc(e.ref.url)}" data-md="${esc(mdNomJoint(e))}" target="_blank" rel="noopener">Lire</a>` : ""}</p>`;
+}
+function journalLecture(m, liste) {
+  const comp = m.companyId ? companyName(m.companyId) : "", cle = "journal:" + m.id, dits = [];
+  let html = "", day = null;
+  liste.forEach((e) => {
+    const d = journalDay(e.at);
+    if (d !== day) { day = d; html += `<h2 class="jl-jour">${esc(journalLongDay(d))}</h2>`; dits.push(journalLongDay(d) + "."); }
+    html += `<div class="jl-entree${journalEcrit(e) ? " jl-note" : ""}"><span class="jl-heure">${journalTime(e.at)}</span><span class="jl-ic" aria-hidden="true">${journalIcon(e.type)}</span><div class="jl-corps">${journalTexteLu(e)}</div></div>`;
+    dits.push(e.rich ? TexteRiche.enTexte(e.text, true) : mdToPlain(e.text));
+  });
+  ttsTexts[cle] = dits.join("\n");
+  const joue = tts.playing && tts.kind === "text" && tts.docId === cle;
+  const voix = !ttsAvailable() || !liste.length ? "" : joue ? '<button class="btn secondary small" data-tts-stop>■ Arrêter</button>' : `<button class="btn secondary small" data-tts-text="${esc(cle)}">🔊 Écouter</button>`;
+  return `<article class="card jl" aria-label="Journal de bord">
+      <div class="jl-tete"><div class="grow"><h1>${esc(m.title || "Projet")}</h1><div class="muted">${[comp ? esc(comp) : "", esc(statusLabel(m.statusCode)), `${liste.length} entrée${liste.length > 1 ? "s" : ""}`].filter(Boolean).join(" · ")}</div></div>${voix}<button class="btn secondary small" data-jn-fermer aria-label="Fermer le journal">✕</button></div>
+      ${html || `<div class="center-empty">Aucune entrée${journalFilter !== "tous" ? " de ce type" : ""}.</div>`}
+      ${liste.length > 6 ? '<div class="jl-fin"><button class="btn secondary" data-jn-fermer>✕ Fermer le journal</button></div>' : ""}</article>`;
+}
 function renderProjectJournal(m) {
   const j = m.journal, st = journalStatus[m.id] || {};
   const all = journalEntries(m.id);
@@ -2742,12 +2772,13 @@ function renderProjectJournal(m) {
     : `Dossier demandé : « ${esc(journalFolderLabel(j.dossier))} ».`;
   const head = j && j.fileId
     ? `<div class="card jn-head"><div class="inline" style="flex-wrap:wrap;gap:8px"><span style="font-size:22px">📓</span><div class="grow" style="min-width:200px"><div style="font-weight:700">${esc(j.name || "Journal de bord")}</div><div class="muted" style="font-size:12px">${placeTxt} ${st.ok === false && st.err ? `<span style="color:#d23c3c">Dernière écriture impossible : ${esc(st.err)}</span>` : st.at ? `Fichier mis à jour à ${journalTime(new Date(st.at).toISOString())}.` : ""}</div></div>
-        <button class="btn ghost small" data-jn-read="${j.fileId}">📖 Lire</button>
-        <a class="btn ghost small" href="https://drive.google.com/file/d/${esc(j.fileId)}/view" target="_blank" rel="noopener">↗ Drive</a>
+        ${journalLu === m.id ? '<button class="btn secondary small" data-jn-fermer>✕ Fermer</button>' : `<button class="btn ghost small" data-jn-lire="${m.id}">📖 Lire</button>`}
+        <a class="btn ghost small" data-drive href="https://drive.google.com/file/d/${esc(j.fileId)}/view" target="_blank" rel="noopener">↗ Drive</a>
         <button class="btn ghost small" data-jn-regen="${m.id}" title="Réécrire le fichier .md à partir des entrées">↻ Régénérer</button>
         <button class="btn ghost small" data-jn-move="${m.id}" title="Changer le dossier de classement">📁 Classer…</button></div></div>`
     : `<div class="card jn-head"><div class="inline" style="flex-wrap:wrap;gap:10px"><span style="font-size:22px">📓</span><div class="grow" style="min-width:200px"><div style="font-weight:700">Pas encore de fichier journal</div><div class="muted" style="font-size:13px">${all.length ? `${all.length} entrée${all.length > 1 ? "s" : ""} déjà consignée${all.length > 1 ? "s" : ""} ci-dessous : elles iront dans le fichier dès sa création.` : "Les entrées automatiques (temps, tâches, actions, messages) et tes notes s'accumuleront ici."} Le fichier .md se lit dans Documents et sur le Drive, dans le dossier de ton choix.</div></div>
         <button class="btn" data-jn-create="${m.id}" ${st.creating ? "disabled" : ""}>${st.creating ? "Création…" : "Créer le journal de bord"}</button></div></div>`;
+  if (journalLu === m.id && j && j.fileId) return `${head}<div class="chip-row" style="margin:12px 0">${chips}</div>${journalLecture(m, list.slice().reverse())}`;
   const now = new Date(); const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const draft = journalDraft(m.id);
   const form = `<div class="card jn-form"><div class="section-h" style="margin-top:0">Nouvelle entrée${draft ? ` <span class="muted" style="font-weight:400;font-size:12px">· brouillon conservé (${esc(journalTime(new Date(draft.savedAt).toISOString()))})</span>` : ""}</div>
@@ -3017,7 +3048,7 @@ function openNotif(id) {
   const n = (state.notifs || []).find((x) => x.id === id); if (!n) return;
   dismissNotif(id); save(); closeModal();
   if (n.section === "missions" && n.detailId && findMission(n.detailId)) { projectTab = n.tab || "resume"; projectTabFor = n.detailId; openDetail("missions", n.detailId); }
-  else if (n.section === "reader" && n.docId) { state.readerCurrent = n.docId; reader.kind = "md"; saveReader(); go("reader"); ensureDocText(n.docId); }
+  else if (n.section === "reader" && n.docId) { ouvrirMd({ id: n.docId, nom: mdConnu(n.docId) || n.title }); render(); }   // lu sur place, sans changer d'écran
   else go(n.section || "missions");
   renderNotifBell();
 }
@@ -3566,7 +3597,7 @@ function correspondanceOf(keys) {
 function correspondanceLink(keys, small) {
   const r = correspondanceOf(keys); if (!r || !r.url) return "";
   const t = `${r.n || 0} message${r.n > 1 ? "s" : ""} archivé${r.n > 1 ? "s" : ""}${r.dernier ? " · dernier le " + fmtDate(String(r.dernier).slice(0, 10)) : ""}`;
-  return `<a class="btn ghost ${small ? "small" : ""}" href="${esc(r.url)}" target="_blank" rel="noopener" title="Ouvrir le fichier de correspondance sur le Drive">${icon("folder")} Correspondance <span class="muted">(${esc(t)})</span></a>`;
+  return `<a class="btn ghost ${small ? "small" : ""}" href="${esc(r.url)}" data-md="${esc("Correspondance" + (r.nom ? " – " + r.nom : "") + ".md")}" target="_blank" rel="noopener" title="Lire la correspondance archivée">${icon("folder")} Correspondance <span class="muted">(${esc(t)})</span></a>`;
 }
 // Crée une action (document ou réponse à obtenir) préremplie depuis l'événement.
 function eventToAction(ev) {
@@ -9896,6 +9927,8 @@ function wire() {
   c.querySelectorAll("[data-md-open]").forEach((el) => el.onclick = async (ev) => {
     if (ev.target.closest("button")) return;
     state.readerCurrent = el.dataset.mdOpen; save(); render();
+    // Sur téléphone, le document serait sous la liste : il s'ouvre par-dessus.
+    if (window.matchMedia("(max-width: 900px)").matches) { ouvrirMd({ id: state.readerCurrent }); return; }
     await ensureDocText(state.readerCurrent);
   });
   c.querySelectorAll("[data-md-del]").forEach((b) => b.onclick = async () => {
@@ -9969,7 +10002,7 @@ function wire() {
     const ev = currentDetailEvent(); const cache = ev && mailCache[mailKey(ev)]; if (!cache || !cache.data) return;
     b.disabled = true;
     const box = mailBoxFor(ev);
-    try { const r = await DriveSync.readAttachment(cache.data.id, b.dataset.mailAtt, box.primary ? null : box.email); downloadBytes(b.dataset.name || "piece-jointe", r.bytes, b.dataset.mime || "application/octet-stream"); }
+    try { const r = await DriveSync.readAttachment(cache.data.id, b.dataset.mailAtt, box.primary ? null : box.email); if (/\.(md|markdown)$/i.test(b.dataset.name || "")) ouvrirMd({ nom: b.dataset.name, texte: new TextDecoder("utf-8").decode(r.bytes) }); else downloadBytes(b.dataset.name || "piece-jointe", r.bytes, b.dataset.mime || "application/octet-stream"); }
     catch (e) { alert("Téléchargement impossible : " + e.message); }
     b.disabled = false;
   });
@@ -10065,14 +10098,15 @@ function wire() {
   c.querySelectorAll("[data-jn-create]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.jnCreate); if (m) openJournalDialog(m, "create"); });
   c.querySelectorAll("[data-jn-move]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.jnMove); if (m) openJournalDialog(m, "move"); });
   c.querySelectorAll("[data-jn-regen]").forEach((b) => b.onclick = () => { writeJournal(b.dataset.jnRegen); toast("Fichier en cours de réécriture…"); });
-  c.querySelectorAll("[data-jn-read]").forEach((b) => b.onclick = () => { const id = b.dataset.jnRead; state.readerCurrent = id; reader.kind = "md"; saveReader(); save({ silent: true }); go("reader"); ensureDocText(id); });
+  c.querySelectorAll("[data-jn-lire]").forEach((b) => b.onclick = () => { journalLu = b.dataset.jnLire; journalFilter = "tous"; render(); const a = document.querySelector(".jl"); if (a && a.getBoundingClientRect().top > innerHeight * 0.4) a.scrollIntoView({ block: "start" }); });   // sur téléphone, le texte tout de suite
+  c.querySelectorAll("[data-jn-fermer]").forEach((b) => b.onclick = () => { journalLu = ""; ttsStop(true); render(); const h = document.querySelector(".jn-head"); if (h && h.getBoundingClientRect().top < 0) h.scrollIntoView({ block: "start" }); });
   c.querySelectorAll("[data-jn-text]").forEach((ed) => { const keep = () => { const at = c.querySelector("[data-jn-at]"), t = TexteRiche.versTexte(TexteRiche.lignesDe(ed)); saveJournalDraft(ed.dataset.m, t.text, at ? at.value : "", t.riche); }; TexteRiche.brancher(ed, keep); const at = c.querySelector("[data-jn-at]"); if (at) at.addEventListener("change", keep); });
   c.querySelectorAll("[data-jn-discard]").forEach((b) => b.onclick = () => { if (!confirm("Effacer le brouillon non consigné ?")) return; saveJournalDraft(b.dataset.jnDiscard, "", ""); render(); });
   c.querySelectorAll("[data-jn-attach]").forEach((inp) => inp.onchange = () => { const f = inp.files && inp.files[0], m = findMission(inp.dataset.jnAttach); if (!f || !m) return; const r = new FileReader(); r.onload = () => attachJournalDoc(m, f.name, String(r.result || "")); r.readAsText(f); });
   c.querySelectorAll("[data-jn-add]").forEach((b) => b.onclick = () => { const ed = c.querySelector("[data-jn-text]"), at = c.querySelector("[data-jn-at]"); const t = ed ? TexteRiche.versTexte(TexteRiche.lignesDe(ed), true) : { text: "" }; if (!t.text.trim()) { toast("Écris d'abord ta note"); if (ed) ed.focus(); return; } const when = at && at.value ? new Date(at.value).toISOString() : new Date().toISOString(); journalLog(b.dataset.jnAdd, "note", t.text, null, { manual: true, at: when, rich: t.riche }); saveJournalDraft(b.dataset.jnAdd, "", ""); save(); render(); toast("Consigné ✓"); });
   c.querySelectorAll("[data-jn-del]").forEach((b) => b.onclick = () => { const i = (state.journalEntries || []).findIndex((e) => e.id === b.dataset.jnDel); if (i < 0) return; if (!confirm("Retirer cette entrée du journal ?")) return; const e = state.journalEntries.splice(i, 1)[0]; scheduleJournalWrite(e.missionId); save(); render(); });
   c.querySelectorAll("[data-jn-edit]").forEach((b) => b.onclick = () => { const e = (state.journalEntries || []).find((x) => x.id === b.dataset.jnEdit); if (e) openJournalEdit(e); });
-  c.querySelectorAll("[data-jn-open]").forEach((r) => r.onclick = (ev) => { if (ev.target.closest("button, a, summary, details")) return; const k = r.dataset.jnOpen, id = r.dataset.jnId; if (k === "task" && state.tasks.some((t) => t.id === id)) openTask(id); else if (k === "action" && state.actions.some((a) => a.id === id)) openDetail("actions", id); else if (k === "recording" && (state.recordings || []).some((r) => r.id === id)) openDetail("reunions", id); else if (k === "doc" && id) openJournalDoc(id); else if (k === "event") go("atraiter"); });
+  c.querySelectorAll("[data-jn-open]").forEach((r) => r.onclick = (ev) => { if (ev.target.closest("button, a, summary, details")) return; const k = r.dataset.jnOpen, id = r.dataset.jnId; if (k === "task" && state.tasks.some((t) => t.id === id)) openTask(id); else if (k === "action" && state.actions.some((a) => a.id === id)) openDetail("actions", id); else if (k === "recording" && (state.recordings || []).some((r) => r.id === id)) openDetail("reunions", id); else if (k === "doc" && id) ouvrirMd({ id }); else if (k === "event") go("atraiter"); });
   c.querySelectorAll("[data-goto-gestion]").forEach((r) => r.onclick = () => { projectTab = "gestion"; render(); });
   c.querySelectorAll("[data-project-timer]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.projectTimer); if (!m) return; startProjectTimer(m, null); save(); render(); toast("Chrono lancé sur le projet ▶"); });
   c.querySelectorAll("[data-task-timer]").forEach((b) => b.onclick = () => {
@@ -11538,7 +11572,6 @@ async function attachJournalDoc(m, name, text) {
     save(); render(); toast("Document joint au journal ✓");
   } catch (e) { reportError(e, "document joint au journal"); toast("Envoi impossible : " + ((e && e.message) || e)); }
 }
-function openJournalDoc(id) { state.readerCurrent = id; reader.kind = "md"; saveReader(); go("reader"); ensureDocText(id); }
 function openLexiqueDialog(faux) {
   const rows = lexiqueEntries().map((e) => `<div class="inline" style="gap:8px;padding:4px 0;border-bottom:1px solid var(--line)"><span class="muted" style="text-decoration:line-through">${esc(e.faux)}</span><span>→</span><strong class="grow">${esc(e.juste)}</strong>${e.builtin ? '<span class="muted" style="font-size:12px">intégré</span>' : `<button class="btn ghost small" data-lx-del="${esc(e.faux)}">✕</button>`}</div>`).join("");
   showModal(`<div class="modal-head"><strong class="grow">Lexique des transcriptions</strong><button class="btn ghost small" data-modal-close>✕</button></div>

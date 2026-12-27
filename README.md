@@ -796,8 +796,17 @@ dans **Documents** (avec la lecture à voix haute) et avec n'importe quel édite
   chaque ajout, et « Régénérer » le réécrit à la demande. Les entrées vivent dans les données
   synchronisées (`journalEntries`) : elles sont fusionnées entre appareils et s'accumulent même avant
   la création du fichier.
-- **Lecture** : « Lire » ouvre le journal dans Documents ; il y figure dans la liste de lecture,
+- **Lecture (v196)** : « Lire » affiche le journal entier **dans la page du projet**, en police Ubuntu, à la
+  place du formulaire et de la liste ; « Fermer » y revient. L'affichage vient des entrées elles-mêmes : il
+  est immédiat, fonctionne hors connexion et suit la mise en forme des notes. Les filtres (notes, temps,
+  tâches…) s'y appliquent et « Écouter » le lit à voix haute. Le fichier figure toujours dans Documents,
   marqué 📓, sans bouton de suppression. « ↗ Drive » l'ouvre sur le Drive.
+- **Tout `.md` se lit sur place (v196, `lecture-md.js`)** : toucher un `.md` l'ouvre par-dessus l'écran en
+  cours, en Ubuntu, sans passer par Documents ni par Google Drive ; ✕ ou Échap rend l'écran tel qu'il était.
+  Concerné : document joint au journal, correspondance archivée, document livré (cloche), pièce jointe `.md`
+  d'un mail, liste de Documents sur téléphone, et tout lien Drive vers un `.md` connu de l'app. Les
+  correspondances, écrites par les scripts, demandent une fois l'accord « lecture du Drive », le même que
+  pour l'aperçu des pièces. Le lecteur de Documents passe aussi en Ubuntu par défaut (réglable).
 
 **Mise en forme des notes (v193).** L'éditeur du journal (`texte-riche.js`) propose trois styles de
 ligne, en police Ubuntu : **Titre** (16 pt, gras), **Sous-titre** (14 pt, gras) et **Paragraphe** (12 pt),

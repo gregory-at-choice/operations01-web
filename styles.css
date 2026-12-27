@@ -1314,3 +1314,50 @@ button.jour-titre:hover { color: #0e7f90; }
   .jn-row.manual .jn-time, .jn-row:has(.jn-more) .jn-time { padding-top: 0; }
   .jn-row.manual .btn.small, .jn-row:has(.jn-more) .btn.small { min-width: 36px; min-height: 32px; justify-content: center; }
 }
+
+/* v196 : journal de bord lu dans la page du projet, en Ubuntu */
+.jl { font-family: "Ubuntu", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12pt; line-height: 1.5; padding: 20px 22px 24px; overflow-wrap: anywhere; }
+.jl { scroll-margin-top: calc(12px + env(safe-area-inset-top, 0px)); }
+.jl-tete { display: flex; align-items: flex-start; gap: 8px; }
+.jl-tete .grow { flex: 1; min-width: 0; }
+.jl-tete h1 { font-size: 16pt; line-height: 1.3; font-weight: 700; margin: 0; }
+.jl-tete .muted { font-size: 14px; }
+.jl-tete .btn { flex: none; min-height: 40px; min-width: 40px; justify-content: center; }
+.jl-jour { font-size: 14pt; line-height: 1.35; font-weight: 700; margin: 26px 0 10px; padding-top: 18px; border-top: 1px solid var(--line); }
+.jl-entree { display: grid; grid-template-columns: 46px 24px minmax(0, 1fr); gap: 0 6px; padding: 4px 0; color: var(--muted); font-size: 14px; }
+.jl-entree.jl-note { color: var(--text); font-size: 12pt; padding: 8px 0; }
+.jl-heure { font-variant-numeric: tabular-nums; font-size: 13px; line-height: 24px; color: var(--muted); }
+.jl-ic { line-height: 24px; font-size: 14px; }
+.jl-brut { margin: 0; white-space: pre-wrap; line-height: 24px; }
+.jl-corps a { color: #0e7f90; }
+.jl .md-doc.jn-md { font-family: inherit; font-size: inherit; line-height: 1.5; padding: 6px 0 0; }
+.jl .md-doc.jn-md :is(h1, h2, h3, h4) { font-size: 12pt; margin: 12px 0 4px; }
+.jl .md-doc.jn-md p { margin: 0 0 8px; }
+.jl-fin { display: flex; justify-content: center; margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .jl-corps a { color: #5fd6e8; } }
+:root[data-theme="dark"] .jl-corps a { color: #5fd6e8; }
+@media (max-width: 720px) {
+  .jl { padding: 16px 16px 20px; }
+  .jl-entree.jl-note { grid-template-columns: auto minmax(0, 1fr); } .jl-entree.jl-note .jl-corps { grid-column: 1 / -1; }
+}
+
+/* v196 : feuille de lecture d'un .md, par-dessus l'écran en cours */
+.mdf { position: fixed; inset: 0; z-index: 110; display: flex; justify-content: center; align-items: center; padding: 24px; background: rgba(0,0,0,.45); }
+.mdf-page { display: flex; flex-direction: column; width: 100%; max-width: 860px; height: 100%; background: var(--card); color: var(--text); border-radius: var(--radius); box-shadow: 0 12px 40px rgba(0,0,0,.3); overflow: hidden; }
+.mdf-tete { display: flex; align-items: center; gap: 6px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.mdf-titre { flex: 1; min-width: 0; font-weight: 700; font-size: 16px; line-height: 1.3; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.mdf-tete .btn { flex: none; min-height: 40px; min-width: 40px; justify-content: center; }
+.mdf-tete [data-mdf-voix] { display: flex; }
+.mdf-corps { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; outline: none; }
+.mdf-doc { font-family: "Ubuntu", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12pt; line-height: 1.55; max-width: none; border-radius: 0; box-shadow: none; background: transparent; padding: 22px clamp(18px, 5vw, 48px) 48px; }
+.mdf-doc h1 { font-size: 16pt; } .mdf-doc h2 { font-size: 14pt; } .mdf-doc :is(h3, h4) { font-size: 12pt; }
+.mdf-doc a { color: #0e7f90; }
+.mdf-ouverte, .mdf-ouverte body { overflow: hidden; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .mdf-doc a { color: #5fd6e8; } }
+:root[data-theme="dark"] .mdf-doc a { color: #5fd6e8; }
+@media (max-width: 720px) {
+  .mdf { padding: 0; }
+  .mdf-page { max-width: none; border-radius: 0; }
+  .mdf-tete { padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px 16px; }
+  .mdf-doc { padding: 18px 18px calc(48px + env(safe-area-inset-bottom, 0px)); }
+}

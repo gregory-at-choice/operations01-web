@@ -243,7 +243,7 @@ function apercuAutoriser(parRedirection) {
 }
 function apercuFinDemande(ok) {
   try { localStorage.removeItem(APERCU_ASK_KEY); } catch (x) {}
-  if (ok) apercuRelance(true);
+  if (ok) { apercuRelance(true); if (typeof mdRelance === "function") mdRelance(); }
   if (typeof toast === "function") toast(ok ? "Aperçu des pièces autorisé ✓" : "Lecture du Drive non accordée : l'aperçu reste indisponible ici.");
 }
 // Au chargement de l'app : si l'on revient de Google après une demande d'aperçu, on le dit.
