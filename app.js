@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v197";
+const APP_VERSION = "v198";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -702,7 +702,7 @@ function renderNavInner() {
   });
   const mn = document.createElement("button");
   mn.className = "nav-item nav-minuteur"; mn.dataset.mn = "ouvrir";
-  mn.innerHTML = `<span class="ic">${icon("timer")}</span> <span class="nav-lbl">Minuteur</span><span class="nav-count" id="navMinuteur" hidden></span>`;
+  mn.innerHTML = `<span class="ic">${icon("timer")}</span> <span class="nav-lbl">Minuteur</span><span class="nav-count" id="navMinuteur"${minuteurBadge() ? "" : " hidden"}>${minuteurBadge()}</span>`;
   sidebar.insertBefore(mn, driveBar);
   // Mobile : quatre onglets principaux et un bouton « Plus » qui ouvre la liste
   // complète (façon barre d'onglets iOS), au lieu d'une barre qui défile.
@@ -2075,8 +2075,7 @@ function renderRelances() {
 
 // ----------------------------- Missions -----------------------------
 function missionTotal(m) { return (m.entries || []).reduce((t, e) => t + entryElapsed(e), 0); }
-// Une session du minuteur (minuteur.js) a une fin : le temps n'est jamais compté au-delà.
-function entryElapsed(e) { const run = e.timerStartedAt ? Math.max(0, Math.min(Date.now(), (e.session && e.session.endsAt) || Infinity) - e.timerStartedAt) / 1000 : 0; return (e.accumulatedSeconds || 0) + run; }
+function entryElapsed(e) { const run = e.timerStartedAt ? (Date.now() - e.timerStartedAt) / 1000 : 0; return (e.accumulatedSeconds || 0) + run; }
 // Fixe le temps d'un élément (saisie ou correction manuelle).
 // Si un chrono tourne, il repart de la valeur corrigée au lieu de s'y ajouter.
 function setEntryDuration(e, seconds) {
@@ -2479,7 +2478,6 @@ function taskOrigin(t) {
 const taskSeconds = (m, t) => (m.entries || []).filter((e) => e.taskId === t.id).reduce((a, e) => a + entryElapsed(e), 0);
 const projectRunning = (m) => (m.entries || []).filter((e) => e.timerStartedAt);
 function stopEntry(e, m) {
-  if (e.session) { minuteurClore(e, m); return; }   // session du minuteur, en cours ou en pause
   if (!e.timerStartedAt) return;
   const session = (Date.now() - e.timerStartedAt) / 1000;
   e.accumulatedSeconds = (e.accumulatedSeconds || 0) + session;
@@ -2499,7 +2497,7 @@ function startProjectTimer(m, taskId) {
       accumulatedSeconds: 0, timerStartedAt: null, createdAt: Date.now(), taskId: taskId || null };
     m.entries.push(e);
   }
-  if (!e.timerStartedAt) minuteurRelancer(e, m);
+  if (!e.timerStartedAt) e.timerStartedAt = Date.now();
   if (taskId) { const t = state.tasks.find((x) => x.id === taskId); if (t && (t.status || "aFaire") === "aFaire") t.status = "enCours"; }
   return e;
 }
@@ -2802,13 +2800,13 @@ function renderMissionDetail(id) {
   if (!m) return renderMissions();
   if (projectTabFor !== m.id) { projectTab = "resume"; projectTabFor = m.id; }
   const statusOpts = STATUSES.map((s) => `<option value="${s.code}" ${s.code === m.statusCode ? "selected" : ""}>${s.label}</option>`).join("");
-  const running = (m.entries || []).filter((e) => e.timerStartedAt || e.session);
+  const running = projectRunning(m);
   const timerBar = running.length
-    ? running.map((e) => e.session ? minuteurBandeau(m, e) : `<div class="run-banner"><span class="run-dot"></span>
+    ? running.map((e) => `<div class="run-banner"><span class="run-dot"></span>
         <span class="grow">⏱ ${esc(e.title || "Suivi du projet")} · <span class="timer running" data-entry-time="${e.id}">${fmtDuration(entryElapsed(e))}</span></span>
-        ${minuteurActif() ? "" : minuteurBouton(m.id, e.taskId, true)}<button class="btn danger small" data-stop-entry="${e.id}" data-m="${m.id}">■ Arrêter</button></div>`).join("")
+        <button class="btn danger small" data-stop-entry="${e.id}" data-m="${m.id}">■ Arrêter</button></div>`).join("")
     : `<div class="inline" style="margin-bottom:12px;flex-wrap:wrap">
-        <button class="btn" data-project-timer="${m.id}">▶ Suivi du projet</button>${minuteurBouton(m.id)}
+        <button class="btn" data-project-timer="${m.id}">▶ Suivi du projet</button>
         <span class="muted" style="font-size:13px">Temps total : <span class="timer" data-total="${m.id}">${fmtDuration(missionTotal(m))}</span> · cette semaine : ${fmtDuration(projectWeekSeconds(m))}</span></div>`;
   const tabs = PROJECT_TABS.map(([tid, lbl]) => `<button class="chip ${projectTab === tid ? "active" : ""}" data-projtab="${tid}">${lbl}</button>`).join("");
   const body = projectTab === "gestion" ? renderProjectGestion(m) : projectTab === "chrono" ? renderProjectChrono(m) : projectTab === "courrier" ? renderProjectCourrier(m) : projectTab === "journal" ? renderProjectJournal(m) : renderProjectResume(m);
@@ -8299,7 +8297,7 @@ function renderTimeProject(r) {
   const days = timeDetail(m, r.start, r.end), total = days.reduce((t, d) => t + d.total, 0);
   const dayLabel = (d) => new Date(d + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long" });
   const item = ({ e, s }) => `<div class="tm-item"><span class="tm-kind">${kindMeta(e.kind).ic}</span>
-      <div class="grow" style="min-width:0"><div>${esc(e.title || kindMeta(e.kind).label)}${e.timerStartedAt ? ' <span class="run-dot" title="Chronomètre en cours"></span>' : ""}${e.sessions ? ` <span class="muted" style="font-size:12px">· ${mnSessions(e.sessions)}</span>` : ""}</div>
+      <div class="grow" style="min-width:0"><div>${esc(e.title || kindMeta(e.kind).label)}${e.timerStartedAt ? ' <span class="run-dot" title="Chronomètre en cours"></span>' : ""}</div>
         ${e.content ? `<div class="muted" style="font-size:12px;white-space:pre-wrap">${esc(String(e.content).slice(0, 300))}${String(e.content).length > 300 ? "…" : ""}</div>` : ""}
         ${e.url ? `<a href="${esc(e.url)}" target="_blank" rel="noopener" style="font-size:12px">${icon("external")} lien</a>` : ""}</div>
       <span class="timer tm-val">${fmtDuration(s)}</span></div>`;
@@ -8533,7 +8531,7 @@ function renderTime() {
       <button class="btn ghost small" data-time-nav="1" title="Période suivante">›</button>
       <button class="btn secondary small" data-time-now>${r.kind === "mois" ? "Ce mois" : r.kind === "annee" ? "Cette année" : "Cette semaine"}</button></div>`;
   if (timeProject) { const det = renderTimeProject(r); if (det) return head + det; }
-  return head + minuteurCarte() + `<div class="card"><div class="inline"><strong class="grow">Temps total</strong>
+  return head + `<div class="card"><div class="inline"><strong class="grow">Temps total</strong>
       <span class="timer" style="color:var(--primary);font-size:19px">${fmtDuration(total)}</span></div>${moyenne}</div>
     ${yearly}
     <div class="section-h">Par projet</div><div class="card">${rows}</div>
@@ -8784,7 +8782,7 @@ function renderTaskDetail(id) {
         <label class="field"><span>Avancement</span><select data-taskprog="${t.id}">${[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map((v) => `<option value="${v}" ${v === p || (p > 0 && v === Math.round(p / 10) * 10 && v !== 100 && !done) ? "selected" : ""}>${v} %</option>`).join("")}</select></label>
         <div class="pm-bar" style="margin:-4px 0 10px"><div class="pm-bar-fill" style="width:${p}%"></div></div>
         <label class="field"><span>Étiquettes (séparées par des virgules)</span><input data-tlabels="${t.id}" value="${esc(taskLabels(t).join(", "))}" placeholder="urgent, client, admin…"/></label>
-        ${m ? `<div class="inline" style="margin-top:4px"><span class="muted" style="font-size:13px">Temps passé : <span class="timer ${running ? "running" : ""}">${secs ? fmtDurationShort(secs) : "—"}</span></span><span class="grow"></span><button class="btn ${running ? "danger" : "secondary"} small" data-task-timer="${t.id}" data-m="${m.id}">${running ? "■ Arrêter" : "▶ Chrono"}</button>${running ? "" : minuteurBouton(m.id, t.id, true)}</div>` : ""}
+        ${m ? `<div class="inline" style="margin-top:4px"><span class="muted" style="font-size:13px">Temps passé : <span class="timer ${running ? "running" : ""}">${secs ? fmtDurationShort(secs) : "—"}</span></span><span class="grow"></span><button class="btn ${running ? "danger" : "secondary"} small" data-task-timer="${t.id}" data-m="${m.id}">${running ? "■ Arrêter" : "▶ Chrono"}</button></div>` : ""}
         <div class="muted" style="font-size:12px;margin-top:12px">Créée le ${esc(fmtDate(new Date(t.createdAt || Date.now()).toISOString().slice(0, 10)))}</div>
         <div class="inline" style="margin-top:14px;flex-wrap:wrap;gap:8px"><button class="btn secondary small" data-share-task="${t.id}">${icon("external")} Partager</button><button class="btn ghost small" data-task-clone="${t.id}">Dupliquer</button><span class="grow"></span><button class="btn danger small" data-del-task="${t.id}">Supprimer</button></div>
       </div>
@@ -10245,7 +10243,7 @@ function wire() {
   c.querySelectorAll("[data-add-entry]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.m); if (!m) return; m.entries.push({ id: uid(), kind: b.dataset.addEntry, title: "", content: "", date: todayISO(), url: "", accumulatedSeconds: 0, timerStartedAt: null, createdAt: Date.now() }); entryOpen[m.entries[m.entries.length - 1].id] = true; save(); render(); });
   c.querySelectorAll("[data-toggle]").forEach((h) => h.onclick = (ev) => { if (ev.target.closest("a,button,input,select,textarea")) return; const m = findMission(h.dataset.m); const e = findEntry(m, h.dataset.toggle); if (e) { entryOpen[e.id] = !entryOpen[e.id]; render(); } });
   c.querySelectorAll("[data-efield]").forEach((el) => { const h = () => { const m = findMission(el.dataset.m); const e = findEntry(m, el.dataset.e); if (!e) return; e[el.dataset.efield] = el.value; save(); if (el.dataset.efield === "kind") render(); }; el.addEventListener("change", h); el.addEventListener("blur", h); });
-  c.querySelectorAll("[data-timer]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.m); const e = findEntry(m, b.dataset.timer); if (!e) return; if (e.timerStartedAt) { stopEntry(e, m); } else { minuteurRelancer(e, m); } save(); render(); });
+  c.querySelectorAll("[data-timer]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.m); const e = findEntry(m, b.dataset.timer); if (!e) return; if (e.timerStartedAt) { stopEntry(e, m); } else { e.timerStartedAt = Date.now(); } save(); render(); });
 
   // Saisie / correction manuelle du temps d'un élément d'historique
   const durInputs = (el) => {
@@ -10304,7 +10302,7 @@ function wire() {
   if (stopAll) stopAll.onclick = () => {
     let n = 0;
     state.missions.forEach((m) => (m.entries || []).forEach((e) => {
-      if (e.timerStartedAt) { stopEntry(e, m); n++; }
+      if (e.timerStartedAt) { e.accumulatedSeconds = (e.accumulatedSeconds || 0) + (Date.now() - e.timerStartedAt) / 1000; e.timerStartedAt = null; n++; }
     }));
     save(); render(); toast(`${n} chronomètre(s) arrêté(s).`);
   };
