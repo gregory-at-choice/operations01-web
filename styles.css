@@ -1393,3 +1393,62 @@ button.jour-titre:hover { color: #0e7f90; }
 @media (max-width: 400px) { .mn-sons { flex-wrap: wrap; } .mn-sons .grow { flex-basis: 100%; } }
 @media (prefers-reduced-motion: reduce) { .mn-anneau circle { transition: none; } }
 @media print { #minuteur { display: none !important; } }
+
+/* ---- Prévisionnel (v199) : prévu et réel côte à côte ---- */
+.pv-barre { flex-wrap: wrap; gap: 8px 14px; font-size: 13px; }
+.pv-kpi { cursor: default; }
+.pv-kpi:hover { border-color: var(--line); }
+.pv-h { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 18px; }
+.pv-h .section-h { margin-top: 0; }
+.pv-h .md-ctl { margin-bottom: 8px; }
+.pv .cdr-card { margin-bottom: 14px; }
+.pv-ligne { display: grid; grid-template-columns: minmax(0, 1fr) 104px 104px 104px 118px; gap: 10px; align-items: center; width: 100%; padding: 9px 0; border: 0; border-bottom: 1px solid var(--line); background: none; font: inherit; color: var(--text); text-align: left; }
+.pv-btn { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.pv-btn:hover .pv-nom, .pv-btn:focus-visible .pv-nom { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.pv-nom { min-width: 0; overflow-wrap: anywhere; }
+.pv-btn > .pv-nom { display: flex; gap: 8px; align-items: center; }
+.pv-btn.open .cdr-chev { transform: rotate(90deg); }
+.pv-c { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pv-r { font-weight: 600; }
+.pv-tete { font-size: 12px; padding: 6px 0; }
+.pv-tete .pv-r { font-weight: 400; }
+.pv-total { font-weight: 600; }
+.pv-total .pv-c.muted { font-weight: 400; }
+.pv-res { border-bottom-width: 2px; }
+.pv-seul { color: var(--text); }
+.pv-seul .pv-r { font-weight: 400; }
+.pv-n { display: block; font-size: 12px; font-weight: 400; }
+.pv-s { display: none; font-size: 12px; font-weight: 400; margin-top: 2px; }
+.pv .bien { color: #1f7a55; }
+.pv .mal { color: #c0392b; }
+.pv-pied { font-size: 12px; padding: 8px 0 4px; line-height: 1.45; }
+.pv-detail { padding-bottom: 8px; }
+.pv-poste { display: flex; align-items: center; gap: 12px; padding: 5px 0; font-size: 13px; }
+.pv-poste .pv-nom { flex: 1; }
+.pv-an { flex: none; display: inline-flex; align-items: center; gap: 5px; margin: 0; font-variant-numeric: tabular-nums; }
+.pv-an input { width: 108px; text-align: right; padding: 6px 8px; }
+.pv-mois { margin: 2px 0 8px 7px; padding-left: 15px; border-left: 2px solid var(--line); }
+.pv-sous { padding: 4px 0; font-size: 13px; border-bottom: 1px dashed var(--line); }
+.pv-mois .pv-sous:last-child { border-bottom: 0; }
+.pv-hyp { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 16px; }
+.pv-hyp .field { margin: 0 0 8px; }
+.pv-act, .pv-hyp .pv-pied { grid-column: 1 / -1; }
+.pv-vide { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.pv-zone { cursor: pointer; }
+.pl-chart .pv-zone:hover { opacity: 1; fill: var(--muted); fill-opacity: .08; }
+.pl-legend i.tirets { height: 3px; width: 16px; vertical-align: 3px; border-radius: 0; background: repeating-linear-gradient(90deg, #0f8fa3 0 5px, transparent 5px 8px) !important; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .pv .bien { color: #63cf9e; } :root:not([data-theme="light"]) .pv .mal { color: #ff8a7a; } }
+:root[data-theme="dark"] .pv .bien { color: #63cf9e; }
+:root[data-theme="dark"] .pv .mal { color: #ff8a7a; }
+/* Téléphone : prévu et réel restent côte à côte ; l'écart et l'an passé passent sous le nom. */
+@media (max-width: 760px) {
+  .pv-ligne { grid-template-columns: minmax(0, 1fr) 84px 84px; gap: 8px; }
+  .pv-l { display: none; }
+  .pv-s { display: block; }
+  /* Exercice pas commencé : la colonne vide laisse la place au réel de l'an passé. */
+  .pv-an1 .pv-r, .pv-an1 .pv-s { display: none; }
+  .pv-an1 .pv-a { display: block; }
+  .pv-an input { width: 96px; font-size: 16px; }
+  .pv .pl-chart { padding: 10px 6px 8px; }
+  .pv .kpi-grid { grid-template-columns: 1fr 1fr; }
+}

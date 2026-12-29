@@ -772,6 +772,17 @@ Dans **Projets**, en liste comme en Kanban, chaque carte indique le nombre de **
 plus tard dimanche, **retards compris**, avec le nombre de retards (« 5 à faire cette semaine, dont 2 en
 retard »). Les tâches sans échéance ne comptent que dans le premier nombre. Calcul : `missionTodo`.
 
+## Prévisionnel et réel dans la même fenêtre (v199)
+
+**Finances → Prévisionnel** (`previsionnel.js`) met côte à côte le prévu et le réel d'un exercice.
+
+- **Compte de résultat, HT** : prévu, réel, écart et réel de l'année précédente, par catégorie, pour l'année, depuis janvier ou un mois. Le réel est celui de l'onglet « Compte de résultat » (`cdrLinesIn`) ; une dotation aux amortissements n'est réelle qu'une fois son mois venu. L'écart ne s'affiche que sur des mois terminés ; pour l'année en cours, la colonne montre ce qui reste.
+- **Trésorerie, TTC** : le solde prévu de chaque fin de mois (encaissements et décaissements au détail), face à la somme des soldes imprimés sur les relevés. Un mois sans le relevé de chaque compte reste vide : rien n'est estimé.
+- **Hypothèses** : chiffre d'affaires, délai de paiement des clients, solde de départ (repris des relevés d'un geste quand ils sont lus) et total annuel de chaque dépense. Tout se recalcule ; « Revenir au prévisionnel de départ » annule.
+- Sur téléphone, l'écart et l'année précédente passent sous le nom ; tant que l'exercice n'a rien de réel, la colonne montre l'année précédente.
+
+Le prévisionnel arrive par un lien de corrections (clé `pv`, lue par `pvLire`) et vit dans les données de l'utilisateur (`state.previsionnels`, un par exercice, synchronisé). Le code ne contient aucun montant. Un lien peut désormais être compressé (zlib) : plus court, et refusé si un caractère manque ou a changé (`correctionsDeplier`).
+
 ## Minuteur (v198)
 
 Un compte à rebours simple, 15 minutes par défaut : menu **Minuteur** (sur téléphone : **Plus → Minuteur**).

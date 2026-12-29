@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v198";
+const APP_VERSION = "v199";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -48,7 +48,7 @@ let stateStamp = 0;                          // date du dernier enregistrement l
 let state = load();
 
 function blankState() {
-  return { companies: [], contacts: [], categories: [], invoices: [], missions: [], tasks: [], actions: [], rendezvous: [], recurrences: [], slots: [], accounts: [], ccaMovements: [], salaries: [], journalEntries: [], pushSubscriptions: [], recordings: [], lexique: [], leave: defaultLeave(), readerOrder: [], readerCurrent: null, pdfOrder: [], pdfCurrent: null, mailboxes: [], mailLinks: {}, notifs: [], notifSeen: {}, evSteps: {}, evEdits: {}, evDecisions: {}, evClassement: {}, evLearn: {}, evRequests: {}, bankRules: [], bankMap: {}, bankSkip: {}, rapDecisions: {}, vipSenders: [], budgets: [], pipelines: [], deals: [], contactIgnore: {}, updatedAt: 0 };
+  return { companies: [], contacts: [], categories: [], invoices: [], missions: [], tasks: [], actions: [], rendezvous: [], recurrences: [], slots: [], accounts: [], ccaMovements: [], salaries: [], journalEntries: [], pushSubscriptions: [], recordings: [], lexique: [], leave: defaultLeave(), readerOrder: [], readerCurrent: null, pdfOrder: [], pdfCurrent: null, mailboxes: [], mailLinks: {}, notifs: [], notifSeen: {}, evSteps: {}, evEdits: {}, evDecisions: {}, evClassement: {}, evLearn: {}, evRequests: {}, bankRules: [], bankMap: {}, bankSkip: {}, rapDecisions: {}, vipSenders: [], budgets: [], previsionnels: [], pipelines: [], deals: [], contactIgnore: {}, updatedAt: 0 };
 }
 // Où sont les données sur l'appareil (v176) : dans IndexedDB (lu par stockage.js avant le lancement de l'app,
 // voir ce fichier), et en double dans localStorage quand il a la place. Chaque copie est datée (`t`) : au
@@ -150,7 +150,7 @@ function applyLexique(text, entries) {
   (entries || lexiqueEntries()).forEach((e) => { text = text.replace(lexiqueRegex(e.faux), (m, pre, w) => pre + (w === w.toUpperCase() && w.length > 2 ? e.juste.toUpperCase() : e.juste)); });
   return text;
 }
-const SYNC_COLLECTIONS = ["companies", "contacts", "categories", "invoices", "missions", "tasks", "actions", "rendezvous", "recurrences", "slots", "accounts", "ccaMovements", "salaries", "mailboxes", "notifs", "bankRules", "vipSenders", "budgets", "pipelines", "deals", "journalEntries", "pushSubscriptions", "recordings", "lexique"];
+const SYNC_COLLECTIONS = ["companies", "contacts", "categories", "invoices", "missions", "tasks", "actions", "rendezvous", "recurrences", "slots", "accounts", "ccaMovements", "salaries", "mailboxes", "notifs", "bankRules", "vipSenders", "budgets", "previsionnels", "pipelines", "deals", "journalEntries", "pushSubscriptions", "recordings", "lexique"];
 const SYNC_NESTED = { missions: "entries" };
 const SYNC_MAPS = ["mailLinks", "notifSeen", "evSteps", "evEdits", "evDecisions", "evClassement", "evLearn", "evRequests", "evRequested", "livraisonsVues", "bankMap", "bankSkip", "contactIgnore", "rapDecisions"];
 const sigOf = (r) => JSON.stringify(r, (k, v) => (k === "_t" ? undefined : v));
@@ -5283,7 +5283,7 @@ let financeTab = "transactions";
 function renderFinances() {
   if (view.detailId) return renderInvoiceDetail(view.detailId);
   const rapN = rapCache && rapCache.res ? rapEnAttente() : 0;   // pastille : rapprochements certains en attente (si déjà calculés)
-  const tabs = [["transactions", "Transactions"], ["rapprochement", "Rapprochement" + (rapN ? ` <span class="pm-tag">${rapN}</span>` : "")], ["tableau", "Tableau de bord"], ["factures", "Factures"], ["cdr", "Compte de résultat"], ["tva", "TVA"], ["apayer", "À payer"], ["budget", "Budget"], ["tresorerie", "Trésorerie"], ["cca", "Compte courant d'associé"], ["salaires", "Salaires"], ["categories", "Catégories"], ["recurrences", "Récurrences"], ["banque", "Banque"]]
+  const tabs = [["transactions", "Transactions"], ["rapprochement", "Rapprochement" + (rapN ? ` <span class="pm-tag">${rapN}</span>` : "")], ["tableau", "Tableau de bord"], ["factures", "Factures"], ["cdr", "Compte de résultat"], ["previsionnel", "Prévisionnel"], ["tva", "TVA"], ["apayer", "À payer"], ["budget", "Budget"], ["tresorerie", "Trésorerie"], ["cca", "Compte courant d'associé"], ["salaires", "Salaires"], ["categories", "Catégories"], ["recurrences", "Récurrences"], ["banque", "Banque"]]
     .map(([id, lbl]) => `<button class="chip ${financeTab === id ? "active" : ""}" data-ftab="${id}">${lbl}</button>`).join("");
   let body = "";
   if (financeTab === "transactions") body = financeTransactions();
@@ -5291,6 +5291,7 @@ function renderFinances() {
   else if (financeTab === "factures") body = financeFactures();
   else if (financeTab === "tableau") body = financeDashboard();
   else if (financeTab === "cdr") body = financeCDR();
+  else if (financeTab === "previsionnel") body = financePrevisionnel();
   else if (financeTab === "tva") body = financeTVA();
   else if (financeTab === "apayer") body = financeAPayer();
   else if (financeTab === "budget") body = financeBudget();
@@ -6084,7 +6085,7 @@ function doBankImport() {
 // opérations en écritures, catégorisation par règles, rapprochement avec les factures, alertes.
 let banqueStore = null, banqueLoading = false, banqueError = "", banqueLoadedAt = 0;
 const banqueOpen = {};   // relevé (fileId) déplié
-const banqueVisible = () => view.section === "finances" && (financeTab === "banque" || financeTab === "import" || financeTab === "transactions" || financeTab === "rapprochement") && !view.detailId;
+const banqueVisible = () => view.section === "finances" && (financeTab === "banque" || financeTab === "import" || financeTab === "transactions" || financeTab === "rapprochement" || financeTab === "previsionnel") && !view.detailId;
 async function loadBanque(force) {
   if (!(window.DriveSync && DriveSync.readBanque && DriveSync.isConnected()) || banqueLoading) return;
   if (!force && banqueStore && Date.now() - banqueLoadedAt < 60000) return;
@@ -7511,8 +7512,20 @@ function ouvrirEcheancier(op0) {
 // tv: [[opId ou écriture, TVA, 1 (sur instruction, sans justificatif) ou fileId Drive de la pièce à joindre (facultatif)]],
 // cc: [["solde" | "apport" | "remboursement", date, montant, libellé]] (compte courant de l'associé, société des relevés),
 // im: [[opId ou écriture, durée en années, date de mise en service (facultatif), intitulé (facultatif)]] (achat immobilisé :
-// hors résultat, amorti sur sa base HT, après la TVA du même lot) }.
+// hors résultat, amorti sur sa base HT, après la TVA du même lot),
+// pv: { prévisionnel d'un exercice } (Finances → Prévisionnel ; format : pvLire, previsionnel.js ; il remplace celui du même exercice) }.
+// Le JSON peut être compressé (zlib) avant le base64url : sa somme de contrôle fait refuser un code abîmé (correctionsDeplier).
 let correctionsEnAttente = null;
+async function correctionsDeplier(texte) {
+  const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : t;
+  if (!/^eN[A-Za-z0-9_-]{20,}$/.test(code) || code.length > 200000 || typeof DecompressionStream === "undefined") return t;   // 0x78 : en-tête zlib
+  try {
+    const b64 = code.replace(/-/g, "+").replace(/_/g, "/"), bin = atob(b64 + "===".slice((b64.length + 3) % 4));
+    const flux = new Blob([Uint8Array.from(bin, (ch) => ch.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream("deflate"));
+    const o = new Uint8Array(await new Response(flux).arrayBuffer()); let s = ""; for (let i = 0; i < o.length; i += 8192) s += String.fromCharCode.apply(null, o.subarray(i, i + 8192));
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  } catch (e) { return ""; }
+}
 function correctionsDecoder(texte) {
   const t = String(texte || "").trim(), m = /corrections=([A-Za-z0-9_-]+)/.exec(t), code = m ? m[1] : (/^[A-Za-z0-9_-]{20,}$/.test(t) ? t : "");
   if (!code || code.length > 400000) return null;
@@ -7542,6 +7555,7 @@ function correctionsDecoder(texte) {
         .map((x) => ({ kind: x[0], date: x[1], amount: Math.round(x[2] * 100) / 100, notes: str(x[3], 120) ? x[3].trim() : "" })),
       immos: liste(j.im).filter((x) => str(x[0], 120) && Number.isFinite(x[1]) && x[1] > 0 && x[1] <= 50 && (x[2] == null || x[2] === "" || jourOk(x[2])))
         .map((x) => ({ id: x[0], years: x[1], start: jourOk(x[2]) ? x[2] : "", titre: str(x[3], 120) ? x[3].trim() : "" })),
+      prev: pvLire(j.pv),
     };
   } catch (e) { return null; }
 }
@@ -7648,7 +7662,10 @@ function correctionsPlan(c) {
       : v && v.amort && Number(v.amort.years) === x.years && amortStart(v) === start && (v.title || "") === titre && !tv ? "deja" : "ok";
     return { x, v, op, imp: !!imp, ttc, base, start, titre, etat, date: op ? op.date : v ? v.paymentDate || v.startDate : "" };
   });
-  return { ops, fus, cats, regles, achats, dbs, tvas, tcats, ccas, immos, retraits };
+  // Prévisionnel d'un exercice : le même (référence) est déjà là, ou il remplace celui de l'exercice, hypothèses comprises.
+  const pvAvant = c.prev ? (state.previsionnels || []).find((x) => x.id === c.prev.id) || null : null;
+  const prev = c.prev ? { x: c.prev, avant: pvAvant, etat: pvAvant && pvAvant.ref === c.prev.ref ? "deja" : "ok" } : null;
+  return { ops, fus, cats, regles, achats, dbs, tvas, tcats, ccas, immos, retraits, prev };
 }
 // Mouvements du compte courant d'un lot, à appliquer (ou à simuler, pour montrer le solde qui en résulte).
 const ccaDuLot = (P) => P.ccas.filter((x) => x.etat === "ok").map((x) => ({ id: uid(), date: x.x.date, associateId: x.asso.id, companyId: x.soc, kind: x.x.kind, amount: x.x.amount,
@@ -7727,7 +7744,8 @@ function correctionsAppliquer(c) {
     im++;
   });
   const cc = ccaDuLot(P); state.ccaMovements = state.ccaMovements.concat(cc);
-  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc, ccas: cc.length, immos: im };
+  const prev = P.prev && P.prev.etat === "ok" ? P.prev.x.year : 0; if (prev) pvEnregistrer(P.prev.x);
+  return { n, f, regles: P.regles.length, cats: P.cats.length, achats: a, achatsPayes: ap, tvas: t, tcats: tc, ccas: cc.length, immos: im, prev };
 }
 // La case « TVA récupérable » cochée expressément sur une catégorie l'emporte sur la nature lue d'une location ou d'un
 // entretien de voiture (véhicule utilitaire, ou choix de l'utilisateur).
@@ -7752,7 +7770,10 @@ function ouvrirCorrections(c) {
     .concat(P.ccas.filter((x) => ETATS[x.etat]).map((x) => "Compte courant, " + (CCA_KIND_LABELS[x.x.kind] || "mouvement").toLowerCase() + " du " + fmtDate(x.x.date) + " : " + ETATS[x.etat]))
     .concat(P.immos.filter((x) => ETATS[x.etat]).map((x) => (x.titre ? (x.date ? fmtDate(x.date) + " " : "") + x.titre : "écriture inconnue") + " : " + (x.etat === "incompatible" ? "pas une dépense" : x.etat === "montant" ? "montant nul" : ETATS[x.etat])));
   const achOk = P.achats.filter((x) => x.etat === "ok");
-  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats, P.ccas, P.immos, P.retraits].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
+  const deja = [P.ops, P.fus, P.achats, P.dbs, P.tvas, P.tcats, P.ccas, P.immos, P.retraits, P.prev ? [P.prev] : []].reduce((t, l) => t + l.filter((x) => x.etat === "deja").length, 0);
+  // Prévisionnel : ses totaux, tels que l'onglet les affichera.
+  const pvOk = P.prev && P.prev.etat === "ok" ? P.prev.x : null, pvC = pvOk ? pvCalcul(pvOk) : null;
+  const blocPv = pvOk ? `<div class="compta-lot"><span><strong>Prévisionnel ${pvOk.year}</strong> : chiffre d'affaires ${pvE(pvOk.ca)} HT · charges ${pvE(pvSomme(pvC.charges))} · résultat net ${pvE(pvC.net)} · trésorerie fin décembre ${pvE(pvC.tr[11].solde)}.${P.prev.avant ? " Il remplace celui déjà enregistré, vos modifications comprises." : ""} <span class="muted">À voir dans Finances → Prévisionnel ; il ne modifie aucune écriture.</span></span></div>` : "";
   // Compte courant : les mouvements du lot et le solde qui en résulte (calculé sur une copie, rien n'est enregistré).
   const ccOk = ccaDuLot(P);
   const blocCca = (() => {
@@ -7791,13 +7812,13 @@ function ouvrirCorrections(c) {
     const dots = vues.map((y) => `${y} : ${euros(parAn[y] / 100)}`).join(" · ") + (vues.length < annees.length ? " · …" : "");
     return `<details class="cdr-rc-ops" open><summary><strong>Immobilisations</strong> · ${ims.length} paiement${ims.length > 1 ? "s" : ""} · ${euros(base)} HT</summary><div class="cdr-rc-liste">${l}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Hors du résultat : seules les dotations aux amortissements y entrent. Dotations ${dots}. Le montant payé ne change pas.</div>`;
   })();
-  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !rts.length && !tvas.length && !tcats.length && !ccOk.length && !ims.length;
+  const rien = !ok.length && !fus.length && !P.cats.length && !P.regles.length && !achOk.length && !dbs.length && !rts.length && !tvas.length && !tcats.length && !ccOk.length && !ims.length && !pvOk;
   const tvaGain = tvas.reduce((t, x) => t + Math.round((x.x.tva - x.avant) * 100), 0) / 100;
   // Catégorie de l'écriture une fois le lot appliqué (le même lot peut la reclasser).
   const catTva = (x) => { const o = x.v ? ok.find((y) => y.inv === x.v) : ok.find((y) => y.op === x.op); return o ? o.x.cat : x.v ? x.v.categoryName || "" : ""; };
   const sourceTva = (x) => (x.x.instruction ? " · sans justificatif, sur votre instruction" : x.x.piece && !(x.v && (x.v.receiptUrl || x.v.bankFactureId)) ? " · pièce jointe" : "") + (x.imp ? " · importée" : "");
-  const classe = ok.length || fus.length || dbs.length || rts.length || P.cats.length || P.regles.length || tcats.length || !(tvas.length || achOk.length || ccOk.length || ims.length);
-  const quoi = (classe ? ["les catégories, les règles et les doublons ci-dessous"] : []).concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : [], ccOk.length ? ["les mouvements du compte courant"] : [], ims.length ? ["les achats immobilisés, amortis sur leur durée"] : []);
+  const classe = ok.length || fus.length || dbs.length || rts.length || P.cats.length || P.regles.length || tcats.length || !(tvas.length || achOk.length || ccOk.length || ims.length || pvOk);
+  const quoi = (classe ? ["les catégories, les règles et les doublons ci-dessous"] : []).concat(tvas.length ? ["la TVA des écritures listées"] : [], achOk.length ? ["les factures listées, comptabilisées avec le montant et la TVA lus sur chacune"] : [], ccOk.length ? ["les mouvements du compte courant"] : [], ims.length ? ["les achats immobilisés, amortis sur leur durée"] : [], pvOk ? [`le prévisionnel ${pvOk.year}`] : []);
   // Une règle par motif et catégorie à l'affichage (les débits et les crédits d'un même motif vont au même endroit).
   const reglesVues = P.regles.filter((r, i) => P.regles.findIndex((y) => y.motif === r.motif && y.cat === r.cat) === i);
   const blocTva = tvas.length ? `<details class="cdr-rc-ops"><summary><strong>TVA</strong> · ${tvas.length} écriture${tvas.length > 1 ? "s" : ""} · ${tvaGain >= 0 ? "+" : "−"}${euros(Math.abs(tvaGain))} de TVA récupérable</summary><div class="cdr-rc-liste">${tvas.map((x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.date))}</span><span class="cdr-rc-cat">${esc(x.libelle)} · <span class="muted">TVA ${euros(x.avant)} → ${euros(x.x.tva)}${catTva(x) ? " · " + esc(catTva(x)) : ""}${sourceTva(x)}</span></span><span class="cdr-mt">${euros(x.ttc)}</span></div>`).join("")}</div></details><div class="muted" style="font-size:13px;margin:4px 0 8px">Le montant TTC de chaque écriture ne change pas : seule sa part de TVA, lue sur le justificatif.</div>` : "";
@@ -7806,6 +7827,7 @@ function ouvrirCorrections(c) {
   const ligneFus = (x) => `<div class="cdr-rc-l"><span class="cdr-date">${esc(fmtDate(x.op.date))}</span><span class="cdr-rc-cat">${esc(x.a.title || "Écriture")} du ${esc(fmtDate(x.a.startDate))} : même paiement que l'opération du relevé (${esc(bankOpLabel(x.op))}), compté une seule fois${x.ecart ? `, au montant du relevé (saisie : ${euros(invTTC(x.a))})` : ""}${x.a.payMode === "associe" ? ", hors du compte courant" : ""}${x.ecarter ? " ; sa pièce reste sur le Drive, hors de la liste à traiter" : ""}</span><span class="cdr-mt">${euros(x.op.montant)}</span></div>`;
   showModal(`<div class="modal-head"><strong class="grow">${esc(c.titre)}</strong><button class="btn ghost small" data-modal-close>✕</button></div>
     <div class="muted" style="font-size:13px;margin-bottom:10px">Rien n'est modifié avant « Appliquer ». Les opérations des relevés gardent leur montant : seulement ${quoi.length > 1 ? quoi.slice(0, -1).join(", ") + " et " + quoi[quoi.length - 1] : quoi[0]}.${ok.length ? " Touchez une catégorie pour voir ses opérations." : ""}</div>
+    ${blocPv}
     ${P.cats.length ? `<div class="compta-lot"><span>Nouvelle${P.cats.length > 1 ? "s" : ""} catégorie${P.cats.length > 1 ? "s" : ""} : ${P.cats.map((x) => `<strong>${esc(x.name)}</strong> (${esc(nat(x.nature))})`).join(", ")}</span></div>` : ""}
     ${tcats.map((x) => `<div class="compta-lot"><span>TVA récupérable dans <strong>${esc(x.x.cat)}</strong> : ${x.x.recup ? "oui" : "non"}${state.categories.some((y) => y.name === x.x.cat) ? ` (jusqu'ici ${x.avant ? "oui" : "non"})` : ""}</span></div>`).join("")}
     ${Object.keys(gAch).map(blocAch).join("")}
@@ -7821,7 +7843,7 @@ function ouvrirCorrections(c) {
   document.querySelectorAll("[data-modal-close], [data-corr-annuler]").forEach((b) => (b.onclick = closeModal));
   document.querySelector("[data-corr-ok]").onclick = () => {
     // Tout ou rien : une erreur en cours de route rend l'état d'avant, rien n'est enregistré.
-    const CLES = ["invoices", "categories", "bankRules", "ccaMovements", "rapDecisions", "bankSkip", "bankMap"], avant = {};
+    const CLES = ["invoices", "categories", "bankRules", "ccaMovements", "rapDecisions", "bankSkip", "bankMap", "previsionnels"], avant = {};
     CLES.forEach((k) => { avant[k] = JSON.stringify(state[k] === undefined ? null : state[k]); });
     let r;
     try { r = correctionsAppliquer(c); }
@@ -7830,9 +7852,11 @@ function ouvrirCorrections(c) {
       if (typeof cdrCache !== "undefined") cdrCache = null;
       closeModal(); render(); toast("Les corrections n'ont pas pu être appliquées : rien n'a changé."); throw e;
     }
+    if (r.prev) { financeTab = "previsionnel"; pvVue = { year: r.prev, periode: "" }; }
     save(); closeModal(); render();
     const parts = [];
-    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats && !r.ccas && !r.immos)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
+    if (r.prev) parts.push(`prévisionnel ${r.prev} chargé`);
+    if (r.n || (!r.achats && !r.tvas && !r.f && !r.tcats && !r.ccas && !r.immos && !r.prev)) parts.push(`${r.n} opération${r.n > 1 ? "s" : ""} classée${r.n > 1 ? "s" : ""}`);
     if (r.immos) parts.push(`${r.immos} paiement${r.immos > 1 ? "s" : ""} immobilisé${r.immos > 1 ? "s" : ""}`);
     if (r.ccas) parts.push(`compte courant : ${r.ccas} mouvement${r.ccas > 1 ? "s" : ""}`);
     if (r.achats) parts.push(`${r.achats} facture${r.achats > 1 ? "s" : ""} comptabilisée${r.achats > 1 ? "s" : ""}`);
@@ -7845,8 +7869,8 @@ function ouvrirCorrections(c) {
 }
 // Le code d'un lien ou collé : les relevés doivent être lus pour retrouver les opérations.
 async function correctionsLire(texte) {
-  const c = correctionsDecoder(texte);
-  if (!c) { toast("Ce lien ou ce code de corrections n'est pas lisible."); return false; }
+  const c = correctionsDecoder(await correctionsDeplier(texte));
+  if (!c) { toast("Ce lien ou ce code n'est pas lisible."); return false; }
   // Relevés et factures toujours relus : le Drive a pu lire de nouveaux PDF depuis l'ouverture de l'app.
   toast("Lecture des relevés et des factures du Drive…");
   for (let i = 0; banqueLoading && i < 150; i++) await new Promise((r) => setTimeout(r, 200));
@@ -9672,6 +9696,7 @@ function wire() {
   wireTransactions(c);
   wireRapprochement(c);
   wireResultat(c);
+  wirePrevisionnel(c);
   wireInvoiceDetail(c);
   // pilotage
   const py = c.querySelector("[data-period-year]"); if (py) py.onchange = () => { cdrPeriod.year = Number(py.value) || 0; if (!cdrPeriod.year) cdrPeriod.month = 0; render(); };

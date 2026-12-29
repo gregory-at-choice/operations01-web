@@ -363,7 +363,7 @@ function financeCDR() {
   const tvaTort = TC ? TC.tvaSansPiece.length + TC.etranger.length + TC.ecart.length + TC.nonRecup.length : 0;
   const tvaNote = !TC ? "" : [tvaLueN.length ? `${euros(tvaLueT)} de TVA lue sur ${tvaLueN.length} justificatif${tvaLueN.length > 1 ? "s" : ""} reste${tvaLueN.length > 1 ? "nt" : ""} à récupérer` : "",
     TC.sansTvaPiece.length ? `${TC.sansTvaPiece.length} justificatif${TC.sansTvaPiece.length > 1 ? "s" : ""} sans TVA` : "", tvaTort ? `${tvaTort} écriture${tvaTort > 1 ? "s" : ""} à aligner` : ""].filter(Boolean).join(", ");
-  const corr = typeof correctionsEnAttente !== "undefined" && correctionsEnAttente ? `<div class="card cdr-verif"><div class="cdr-v" style="border-top:0;padding:0"><span class="cdr-v-ic">✎</span><div class="grow"><strong>Corrections de classement reçues par lien.</strong> Chacune s'affiche avant d'être appliquée. <button class="btn small" data-cdr-corr-lien>Les voir</button></div></div></div>` : "";
+  const corr = typeof correctionsEnAttente !== "undefined" && correctionsEnAttente ? `<div class="card cdr-verif"><div class="cdr-v" style="border-top:0;padding:0"><span class="cdr-v-ic">✎</span><div class="grow"><strong>Mise à jour des comptes reçue par lien.</strong> Tout s'affiche avant d'être appliqué. <button class="btn small" data-cdr-corr-lien>Les voir</button></div></div></div>` : "";
   const bar = `<div class="toolbar" style="flex-wrap:wrap;gap:8px">${periodBar(p)}<span class="grow"></span><button class="btn ghost small" data-cdr-corrections>Corrections…</button><button class="btn secondary small" data-export-cdr>${icon("file-text")} Exporter (PDF)</button></div>${corr}`;
   const res = cdrArrondi(totP - totC), resP = cdrArrondi(totPP - totCP);
   return `${bar}${y ? plChart(y) : ""}
