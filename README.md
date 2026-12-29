@@ -772,6 +772,28 @@ Dans **Projets**, en liste comme en Kanban, chaque carte indique le nombre de **
 plus tard dimanche, **retards compris**, avec le nombre de retards (« 5 à faire cette semaine, dont 2 en
 retard »). Les tâches sans échéance ne comptent que dans le premier nombre. Calcul : `missionTodo`.
 
+## Minuteur : le travail découpé en sessions (v197)
+
+Une **session** dure 15 minutes (durée réglable) et se lance depuis la page d'un projet, une tâche, la page
+**Temps**, ou l'entrée **Minuteur** du menu (sur téléphone : **Plus → Minuteur**). Le temps restant s'affiche
+dans une pastille visible sur tous les écrans et dans le titre de l'onglet. À la fin : sonnerie, message
+**« Session terminée »** et bouton **Session suivante**. Options : enchaîner les sessions, couper la sonnerie,
+être prévenu quand l'app n'est pas au premier plan.
+
+- Ce n'est pas un second compteur : c'est le chrono du projet, avec une fin. Le temps va dans l'élément du
+  jour (`missions[].entries[]`), avec `session` (en cours ou en pause) et `sessions` (nombre terminé ce jour-là).
+- Le temps compté s'arrête à la fin de la session, même si l'app est fermée ou l'appareil en veille.
+- Une seule session à la fois ; elle est visible sur tous les appareils. La sonnerie ne concerne que celui où
+  elle a été lancée ou reprise. N'importe quel appareil peut la clore : il écrit les mêmes valeurs, datées de la
+  fin prévue, donc la synchronisation ne compte rien deux fois.
+- Journal de bord : une ligne par jour et par projet (ou tâche), tenue à jour à chaque session.
+- Une pause de plus de 4 heures met fin à la session ; l'enchaînement s'arrête au bout de 4 heures de travail, ou
+  si l'appareil a dormi.
+- Limite : un iPhone verrouillé suspend l'app, qui ne peut pas sonner. La session est tout de même comptée, et le
+  message s'affiche au retour. Fenêtre du minuteur ouverte, l'écran reste allumé.
+
+Code : `minuteur.js`.
+
 ## Journal de bord : un fichier .md par projet
 
 Chaque projet a un onglet **Journal de bord**. Le journal est un fichier `.md` sur le Drive, lisible
