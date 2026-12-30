@@ -8,7 +8,8 @@
  * Un écart n'est montré que sur des mois terminés : comparer un mois en cours à un mois entier tromperait.
  *
  * Fiche : { id: "pv-AAAA", year, ref, etabli, ca (HT, an), tva (%), delai (mois), depart (solde au 1er janvier), creditTva,
- *   init: { ca, delai, depart }, lignes: [{ cat, nom, groupe, tva (%), m: [12 montants HT], an (total modifié, facultatif) }],
+ *   init: { ca, delai, depart }, lignes: [{ cat, nom, groupe, tva (%), m: [12 montants HT], an (total modifié, facultatif),
+ *             part (% du chiffre d'affaires du mois, en plus de m ; facultatif), partMod (part modifiée) }],
  *   capital: [12], hors: { nom, m: [12] }, creances: [{ nom, mois, ttc }], recettes: [idem], dettes: [{ nom, mois, ttc, tva }],
  *   fiscal: { reint, deficits, t1, plafond, t2, credit } }.
  * Groupes : « pret » (intérêts, assurance : sans TVA), « nc » (dotation : jamais décaissée), les autres sont payés dans le mois.
@@ -37,7 +38,7 @@ function pvLire(j) {
   const str = (x) => (typeof x === "string" ? x.trim().slice(0, 120) : ""), num = (x) => (Number.isFinite(x) && Math.abs(x) < 1e8 ? x : 0);
   const liste = (x) => (Array.isArray(x) ? x.filter(Array.isArray).slice(0, 200) : []), taux = (x) => Math.min(100, Math.max(0, num(x)));
   const mois = (x) => (Number.isInteger(x) && x >= 1 && x <= 12 ? x : 0);
-  const lignes = liste(j.l).filter((l) => str(l[0])).map((l) => ({ cat: str(l[0]), nom: str(l[1]) || str(l[0]), groupe: str(l[2]) || "fonct", tva: taux(l[3]), m: pvMois(l[4]) }));
+  const lignes = liste(j.l).filter((l) => str(l[0])).map((l) => Object.assign({ cat: str(l[0]), nom: str(l[1]) || str(l[0]), groupe: str(l[2]) || "fonct", tva: taux(l[3]), m: pvMois(l[4]) }, taux(l[5]) ? { part: taux(l[5]) } : {}));
   if (!lignes.length) return null;
   const flux = (x) => liste(x).filter((r) => mois(r[1])).map((r) => ({ nom: str(r[0]) || "Autre", mois: r[1], ttc: num(r[2]), tva: taux(r[3]) }));
   const h = Array.isArray(j.h) ? j.h : [], t = Array.isArray(j.t) ? j.t : [], i = Array.isArray(j.i) ? j.i : [];
@@ -51,12 +52,15 @@ function pvEnregistrer(p) { state.previsionnels = (state.previsionnels || []).fi
 
 // ---------------------------------------------------------------- calcul du prévu
 // Montants mensuels d'une ligne ; un total annuel modifié répartit la différence au prorata des mois.
-function pvLigneMois(l) {
+// Une part du chiffre d'affaires (commission) suit les ventes facturées dans le mois.
+const pvPart = (l) => (l.partMod != null ? l.partMod : l.part || 0);
+function pvLigneMois(l, ca) { const part = pvPart(l) / 100 * (ca || 0) / 12; return part ? pvFixe(l).map((x) => x + part) : pvFixe(l); }
+function pvFixe(l) {
   const base = pvSomme(l.m); if (l.an == null || Math.abs(l.an - base) < 0.005) return l.m;
   return Math.abs(base) >= 0.005 ? l.m.map((x) => x * l.an / base) : Array(12).fill(l.an / 12);
 }
 function pvCalcul(p) {
-  const M = [...Array(12).keys()], L = p.lignes.map((l) => Object.assign({}, l, { v: pvLigneMois(l) })), cats = {};
+  const M = [...Array(12).keys()], L = p.lignes.map((l) => Object.assign({}, l, { v: pvLigneMois(l, p.ca) })), cats = {};
   L.forEach((l) => { const c = cats[l.cat] = cats[l.cat] || Array(12).fill(0); l.v.forEach((x, i) => { c[i] += x; }); });
   const suivies = M.map((i) => pvSomme(L.map((l) => l.v[i]))), charges = M.map((i) => suivies[i] + p.hors.m[i]), ca = Array(12).fill(p.ca / 12);
   const avant = p.ca - pvSomme(charges), base = avant + p.fiscal.reint - p.fiscal.deficits;
@@ -77,6 +81,14 @@ function pvCalcul(p) {
     tr.push({ enc, dec, entrees: e, sorties: d, solde });
   });
   return { L, cats, ca, suivies, charges, avant, is, net: avant - is + p.fiscal.credit, tr, plusBas: Math.min(...tr.map((x) => x.solde)) };
+}
+
+// Chiffre d'affaires qui donne un résultat net de 1 €, au centime supérieur, toutes les autres hypothèses gardées. Le
+// résultat net croît avec les ventes tant que les parts qui en dépendent restent sous 100 % ; sinon : null.
+function pvEquilibre(p) {
+  const net = (ca) => pvCalcul(Object.assign({}, p, { ca })).net; let a = 0, z = 1e7; if (net(a) >= 1 || net(z) < 1) return null;
+  for (let i = 0; i < 60; i++) { const k = (a + z) / 2; if (net(k) >= 1) z = k; else a = k; }
+  return Math.ceil(z * 100 - 1e-4) / 100;
 }
 
 // ---------------------------------------------------------------- réel
@@ -134,7 +146,7 @@ function pvGrapheCharges(p, C, ref) {
   const W = pvLargeur(), petit = W < 560, H = petit ? 190 : 230, pad = { l: petit ? 44 : 58, r: petit ? 4 : 16, t: 12, b: 24 }, R = Array.from({ length: 12 }, (_, i) => sumLines(pvReel("charge", ref, i + 1)));
   const max = Math.max(1, ...C.suivies, ...R) * 1.05, min = Math.min(0, ...C.suivies, ...R), Y = (v) => pad.t + (max - v) / (max - min) * (H - pad.t - pad.b), cw = (W - pad.l - pad.r) / 12, bw = Math.min(18, cw * 0.34);
   const barre = (v, x, c, n) => (Math.abs(v) >= 0.5 ? `<rect x="${x.toFixed(1)}" y="${Math.min(Y(v), Y(0)).toFixed(1)}" width="${bw}" height="${Math.max(2, Math.abs(Y(v) - Y(0))).toFixed(1)}" rx="3" fill="${c}"><title>${n} : ${pvE(v)}</title></rect>` : "");
-  return `<div class="pl-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Charges par mois, prévues et réelles">${pvAxe(min, max, Y, W, pad)}${MOIS_COURT.map((n, i) => { const x = pad.l + i * cw + cw / 2; return barre(C.suivies[i], x - bw - 1, PV_COL.prevu, `Prévu ${MOIS_LONG_FR[i]} ${p.year}`) + barre(R[i], x + 1, PV_COL.reel, `Réel ${MOIS_LONG_FR[i]} ${ref}`) + `<text x="${x.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" fill="var(--muted)">${petit ? n[0].toUpperCase() : n}</text>`; }).join("")}</svg>${pvLegende([[PV_COL.prevu, `Charges prévues ${p.year}`], [PV_COL.reel, `Charges réelles ${ref}`]])}</div>`;
+  return `<div class="pl-chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Charges par mois, prévues et réelles">${pvAxe(min, max, Y, W, pad)}${MOIS_COURT.map((n, i) => { const x = pad.l + i * cw + cw / 2; return barre(C.suivies[i], x - bw - 1, PV_COL.prevu, `Prévu ${MOIS_LONG_FR[i]} ${p.year}`) + barre(R[i], x + 1, PV_COL.reel, `Réel ${MOIS_LONG_FR[i]} ${ref}`) + `<text x="${x.toFixed(1)}" y="${H - 7}" text-anchor="middle" font-size="11" fill="var(--muted)">${petit ? n[0].toUpperCase() : n}</text>`; }).join("")}</svg>${pvLegende([[PV_COL.prevu, `Charges prévues ${p.year}${pvSomme(p.hors.m) ? ", hors amortissements non suivis dans l'app" : ""}`], [PV_COL.reel, `Charges réelles ${ref}`]])}</div>`;
 }
 function financePrevisionnel() {
   if (!banqueStore && !banqueLoading && !banqueError) setTimeout(loadBanque, 0);   // soldes réels
@@ -151,28 +163,31 @@ function financePrevisionnel() {
   const libPer = per === "an" ? "Année " + y : per === "cumul" ? `Janvier à ${MOIS_LONG_FR[finis - 1]} ${y}` : `${MOIS_LONG_FR[mois[0] - 1]} ${y}`;
   // Écart : seulement sur des mois terminés. Pour l'année en cours, ce qui reste par rapport au prévu.
   const titreEcart = fini || vide ? "Écart" : "Reste";
-  const cellules = (pv, re, a1, bon) => {
-    const r = vide ? null : re, e = r == null || pv == null ? null : fini ? r - pv : pv - r, cls = fini && e != null && Math.abs(e) >= 1 ? (bon(e) ? " bien" : " mal") : "";
+  const cellules = (pv, re, a1, bon, hors) => {   // hors : part du prévu que l'app ne suit pas, laissée hors de l'écart
+    const r = vide ? null : re, e = r == null || pv == null ? null : fini ? r - (pv - (hors || 0)) : pv - r, cls = fini && e != null && Math.abs(e) >= 1 ? (bon(e) ? " bien" : " mal") : "";
     const ecart = e == null ? "—" : fini ? pvSigne(e) : pvE(e);
     return { col: `<span class="pv-c">${pv == null ? "—" : pvE(pv)}</span><span class="pv-c pv-r">${r == null ? "—" : pvE(r)}</span><span class="pv-c pv-l${cls}">${ecart}</span><span class="pv-c pv-l pv-a muted">${a1 == null ? "—" : pvE(a1)}</span>`,
       sous: `<span class="pv-s muted">${a1 == null ? "" : `réel ${an1} : ${pvE(a1)}`}${e == null ? "" : `${a1 == null ? "" : " · "}${titreEcart.toLowerCase()} : <span class="${cls.trim()}">${ecart}</span>`}</span>` };
   };
   const tete = (nom) => `<div class="pv-ligne pv-tete muted"><span class="pv-nom">${nom}</span><span class="pv-c">Prévu ${y}</span><span class="pv-c pv-r">Réel ${y}</span><span class="pv-c pv-l">${titreEcart}</span><span class="pv-c pv-l pv-a">Réel ${an1}${partiel ? `<span class="pv-l">${partiel}</span>` : ""}</span></div>`;
   const plus = (e) => e >= 0, moins = (e) => e <= 0;
-  const total = (nom, pv, re, a1, bon, cls) => { const x = cellules(pv, re, a1, bon); return `<div class="pv-ligne pv-total ${cls || ""}"><strong class="pv-nom">${nom}${x.sous}</strong>${x.col}</div>`; };
+  const total = (nom, pv, re, a1, bon, cls, hors) => { const x = cellules(pv, re, a1, bon, hors); return `<div class="pv-ligne pv-total ${cls || ""}"><strong class="pv-nom">${nom}${hors && fini && !vide ? '<span class="pv-n muted">écart hors amortissements non suivis dans l\'app</span>' : ""}${x.sous}</strong>${x.col}</div>`; };
   const seul = (nom, pv, note) => `<div class="pv-ligne pv-seul"><span class="pv-nom">${nom}${note ? `<span class="pv-n muted">${note}</span>` : ""}</span><span class="pv-c">${pvE(pv)}</span><span class="pv-c pv-r muted">—</span><span class="pv-c pv-l"></span><span class="pv-c pv-l pv-a"></span></div>`;
   // Une catégorie, dépliable : ses lignes prévues (total annuel modifiable) et ses écritures réelles.
-  const cats = [...new Set(Object.keys(C.cats).concat(Object.keys(CR), Object.keys(CA)))].map((k) => ({ k, pv: C.cats[k] ? S(C.cats[k]) : 0, re: CR[k] || 0, a1: CA[k] || 0 }))
+  const horsP = S(p.hors.m), aHors = pvSomme(p.hors.m) !== 0;
+  const cats = [...new Set(Object.keys(C.cats).concat(aHors ? [DOTATIONS] : [], Object.keys(CR), Object.keys(CA)))].map((k) => ({ k, hors: k === DOTATIONS ? horsP : 0, pv: (C.cats[k] ? S(C.cats[k]) : 0) + (k === DOTATIONS ? horsP : 0), re: CR[k] || 0, a1: CA[k] || 0 }))
     .filter((x) => Math.abs(x.pv) >= 0.005 || Math.abs(x.re) >= 0.005 || Math.abs(x.a1) >= 0.005).sort((a, b) => b.pv - a.pv || b.re - a.re || b.a1 - a.a1);
   const detail = (k) => {
     const L = p.lignes.map((l, i) => ({ l, i })).filter((x) => x.l.cat === k);
     const lien = (yy) => { const n = cdrGroupes("charge", yy, 0).find((g) => g.cle === k); return n && n.n ? `<button class="btn ghost small" data-pv-ecr="${yy}|${esc(k)}">Voir les écritures ${yy} (${n.n})</button>` : ""; };
-    return `<div class="cdr-detail pv-detail">${L.map(({ l, i }) => { const tot = pvSomme(pvLigneMois(l)), fixe = l.groupe === "pret" || l.groupe === "nc", chg = l.an != null && Math.abs(l.an - pvSomme(l.m)) >= 0.005;
-      return `<div class="pv-poste"><span class="pv-nom">${esc(l.nom)}${chg ? `<span class="pv-n muted">prévu au départ : ${pvE(pvSomme(l.m))}</span>` : ""}</span>${fixe ? `<span class="pv-an">${pvE(tot)}</span>` : `<label class="pv-an"><input type="number" inputmode="decimal" step="1" data-pv-an="${i}" value="${Math.round(tot)}" aria-label="Montant annuel HT, ${esc(l.nom)}"/> €</label>`}</div>`; }).join("") || '<div class="muted cdr-vide">Rien n\'est prévu dans cette catégorie.</div>'}
+    const hors = k === DOTATIONS && aHors ? `<div class="pv-poste"><span class="pv-nom">${esc(p.hors.nom)}<span class="pv-n muted">passés par l'expert-comptable, non suivis dans l'app</span></span><span class="pv-an">${pvE(pvSomme(p.hors.m))}</span></div>` : "";
+    return `<div class="cdr-detail pv-detail">${hors}${L.map(({ l, i }) => { const tot = pvSomme(pvFixe(l)), fixe = l.groupe === "pret", chg = l.an != null && Math.abs(l.an - pvSomme(l.m)) >= 0.005;
+      if (l.part != null) return `<div class="pv-poste"><span class="pv-nom">${esc(l.nom)}<span class="pv-n muted">${pvE(pvSomme(pvLigneMois(l, p.ca)))} sur l'année${l.partMod != null ? ` · prévu au départ : ${String(l.part).replace(".", ",")} %` : ""}</span></span><label class="pv-an"><input type="number" inputmode="decimal" step="0.5" min="0" max="100" data-pv-part="${i}" value="${pvPart(l)}" aria-label="Part du chiffre d'affaires, ${esc(l.nom)}"/> % du CA</label></div>`;
+      return `<div class="pv-poste"><span class="pv-nom">${esc(l.nom)}${chg ? `<span class="pv-n muted">prévu au départ : ${pvE(pvSomme(l.m))}</span>` : ""}</span>${fixe ? `<span class="pv-an">${pvE(tot)}</span>` : `<label class="pv-an"><input type="number" inputmode="decimal" step="1" data-pv-an="${i}" value="${Math.round(tot)}" aria-label="Montant annuel HT, ${esc(l.nom)}"/> €</label>`}</div>`; }).join("") || (hors ? "" : '<div class="muted cdr-vide">Rien n\'est prévu dans cette catégorie.</div>')}
       ${L.length ? '<div class="cdr-note">Montants HT sur l\'année entière. Modifiez-en un : le résultat et la trésorerie se recalculent.</div>' : ""}<div class="cdr-acts">${lien(y)}${lien(an1)}</div></div>`;
   };
-  const ligneCat = (x) => { const id = "c|" + x.k, o = !!pvOuverts[id], c = cellules(x.pv, x.re, x.a1, moins); return `<button type="button" class="pv-ligne pv-btn${o ? " open" : ""}" data-pv-ligne="${esc(id)}" aria-expanded="${o}"><span class="pv-nom"><span class="cdr-chev">${icon("chevron")}</span><span>${esc(x.k)}${c.sous}</span></span>${c.col}</button>${o ? detail(x.k) : ""}`; };
-  const horsP = S(p.hors.m), chP = S(C.suivies), caP = S(C.ca), avantP = caP - chP - horsP;
+  const ligneCat = (x) => { const id = "c|" + x.k, o = !!pvOuverts[id], c = cellules(x.pv, x.re, x.a1, moins, x.hors); return `<button type="button" class="pv-ligne pv-btn${o ? " open" : ""}" data-pv-ligne="${esc(id)}" aria-expanded="${o}"><span class="pv-nom"><span class="cdr-chev">${icon("chevron")}</span><span>${esc(x.k)}${x.hors ? `<span class="pv-n muted">dont ${pvE(x.hors)} non suivis dans l'app${fini && !vide ? ", hors écart" : ""}</span>` : ""}${c.sous}</span></span>${c.col}</button>${o ? detail(x.k) : ""}`; };
+  const chP = S(C.charges), caP = S(C.ca), eq = pvEquilibre(p);
   // Trésorerie réelle : relevés de l'an passé et de l'exercice.
   const T0 = pvTresoReelle(an1), T1 = pvTresoReelle(y), dep = T0[11], dernier = T1.reduce((m, x, i) => (x ? i : m), -1), recale = dernier >= 0 && dernier < 11 ? T1[dernier].solde + C.tr[11].solde - C.tr[dernier].solde : null;
   const ligneTr = (x, i) => {
@@ -183,7 +198,7 @@ function financePrevisionnel() {
   };
   const toute = [...Array(12).keys()].map((i) => i + 1), an = (n, yy) => pvTotal(pvReelMap(n, yy, toute)), reelAn = { ca: an("produit", y), ch: an("charge", y) }, commence = !!(reelAn.ca || reelAn.ch);
   const kpi = (nom, v, sous, mal) => `<div class="kpi pv-kpi"><span class="kpi-label">${nom}</span><span class="kpi-val${mal ? " mal" : ""}">${pvE(v)}</span><span class="kpi-sub muted">${sous}</span></div>`;
-  const modifie = p.ca !== p.init.ca || p.delai !== p.init.delai || p.depart !== p.init.depart || p.lignes.some((l) => l.an != null), depReel = dep ? dep.solde : null;
+  const modifie = p.ca !== p.init.ca || p.delai !== p.init.delai || p.depart !== p.init.depart || p.lignes.some((l) => l.an != null || l.partMod != null), depReel = dep ? dep.solde : null;
   const opt = (v, t) => `<option value="${v}" ${per === String(v) ? "selected" : ""}>${t}</option>`;
   return `<div class="pv">
     <div class="toolbar pv-barre">${F.length > 1 ? `<label class="md-ctl"><span>Exercice</span><select data-pv-year style="width:auto">${F.map((x) => `<option value="${x.year}" ${x === p ? "selected" : ""}>${x.year}</option>`).join("")}</select></label>` : ""}
@@ -198,10 +213,8 @@ function financePrevisionnel() {
     <div class="card cdr-card${vide ? " pv-an1" : ""}">${tete(libPer[0].toUpperCase() + libPer.slice(1))}
       ${total("Chiffre d'affaires", caP, totPR, totPA, plus)}
       ${cats.map(ligneCat).join("")}
-      ${total("Total des charges de l'app", chP, totCR, totCA, moins)}
-      ${total("Résultat suivi dans l'app", caP - chP, cdrArrondi(totPR - totCR), cdrArrondi(totPA - totCA), plus, "pv-res")}
-      ${Math.abs(horsP) >= 0.005 ? seul(esc(p.hors.nom), -horsP, "passés par l'expert-comptable, absents de l'app" + (per === "an" ? ` ; compris dans les ${pvE(pvSomme(C.charges))} de charges` : "")) : ""}
-      ${seul("<strong>Résultat avant impôt</strong>", avantP)}
+      ${total("Total des charges", chP, totCR, totCA, moins, "", horsP)}
+      ${total("Résultat avant impôt", caP - chP, cdrArrondi(totPR - totCR), cdrArrondi(totPA - totCA), plus, "pv-res", -horsP)}
       ${per === "an" ? `${seul("Impôt sur les sociétés", -C.is)}${p.fiscal.credit ? seul("Crédit d'impôt recherche", p.fiscal.credit) : ""}${seul("<strong>Résultat net prévu</strong>", C.net)}` : ""}
       <div class="cdr-note pv-pied">Le réel reprend l'onglet « Compte de résultat » : mêmes catégories, mêmes écritures${finis < 12 ? ", amortissements comptés jusqu'au mois en cours" : ""}.${partiel ? ` ${an1} n'est pas terminé.` : ""}</div></div>
     ${pvGrapheCharges(p, C, commence ? y : an1)}
@@ -216,6 +229,7 @@ function financePrevisionnel() {
       <label class="field"><span>Chiffre d'affaires ${y}, HT</span><input type="number" inputmode="decimal" step="1000" min="0" data-pv-h="ca" value="${p.ca}"/></label>
       <label class="field"><span>Délai de paiement des clients</span><select data-pv-h="delai">${Array.from({ length: Math.max(6, p.delai) + 1 }, (_, i) => `<option value="${i}" ${p.delai === i ? "selected" : ""}>${i ? i + " mois" : "comptant"}</option>`).join("")}</select></label>
       <label class="field"><span>Solde bancaire au 1er janvier</span><input type="number" inputmode="decimal" step="100" data-pv-h="depart" value="${p.depart}"/></label>
+      <div class="pv-act pv-eq"><span>Pour un résultat net de 1 € : ${eq == null ? "aucun chiffre d'affaires ne convient" : `<strong>${euros(eq)}</strong> de chiffre d'affaires HT`}</span>${eq != null && Math.abs(eq - p.ca) >= 0.005 ? `<button class="btn secondary small" data-pv-eq="${eq}">Prendre ce chiffre</button>` : ""}</div>
       ${depReel != null && Math.abs(depReel - p.depart) >= 0.005 ? `<div class="pv-act"><button class="btn secondary small" data-pv-depart="${cdrArrondi(depReel)}">Prendre le solde des relevés : ${euros(depReel)}</button></div>` : ""}
       ${modifie ? '<div class="pv-act"><button class="btn ghost small" data-pv-init>Revenir au prévisionnel de départ</button></div>' : ""}
       <div class="muted pv-pied">Chaque dépense se modifie aussi : touchez sa catégorie dans le compte de résultat.${p.etabli ? ` Prévisionnel établi le ${esc(fmtDate(p.etabli))}.` : ""}</div></div></div>`;
@@ -234,5 +248,7 @@ function wirePrevisionnel(c) {
   on("[data-pv-an]", "onchange", (b) => { const l = p().lignes[Number(b.dataset.pvAn)], n = nombre(b.value); if (l && n != null) { if (Math.abs(n - Math.round(pvSomme(l.m))) < 0.005) delete l.an; else l.an = n; save(); } render(); });
   on("[data-pv-h]", "onchange", (b) => { const k = b.dataset.pvH, n = nombre(b.value); if (n != null && (k === "depart" || n >= 0)) { p()[k] = n; save(); } render(); });
   on("[data-pv-depart]", "onclick", (b) => { p().depart = Number(b.dataset.pvDepart); maj(); toast("Solde de départ repris des relevés ✓"); });
-  on("[data-pv-init]", "onclick", () => { const f = p(); Object.assign(f, f.init); f.lignes.forEach((l) => { delete l.an; }); maj(); toast("Prévisionnel de départ rétabli ✓"); });
+  on("[data-pv-part]", "onchange", (b) => { const l = p().lignes[Number(b.dataset.pvPart)], n = nombre(b.value); if (l && n != null && n >= 0 && n <= 100) { if (n === l.part) delete l.partMod; else l.partMod = n; save(); } render(); });
+  on("[data-pv-eq]", "onclick", (b) => { p().ca = Number(b.dataset.pvEq); maj(); toast("Chiffre d'affaires repris ✓"); });
+  on("[data-pv-init]", "onclick", () => { const f = p(); Object.assign(f, f.init); f.lignes.forEach((l) => { delete l.an; delete l.partMod; }); maj(); toast("Prévisionnel de départ rétabli ✓"); });
 }

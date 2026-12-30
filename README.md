@@ -779,9 +779,12 @@ retard »). Les tâches sans échéance ne comptent que dans le premier nombre. 
 - **Compte de résultat, HT** : prévu, réel, écart et réel de l'année précédente, par catégorie, pour l'année, depuis janvier ou un mois. Le réel est celui de l'onglet « Compte de résultat » (`cdrLinesIn`) ; une dotation aux amortissements n'est réelle qu'une fois son mois venu. L'écart ne s'affiche que sur des mois terminés ; pour l'année en cours, la colonne montre ce qui reste.
 - **Trésorerie, TTC** : le solde prévu de chaque fin de mois (encaissements et décaissements au détail), face à la somme des soldes imprimés sur les relevés. Un mois sans le relevé de chaque compte reste vide : rien n'est estimé.
 - **Hypothèses** : chiffre d'affaires, délai de paiement des clients, solde de départ (repris des relevés d'un geste quand ils sont lus) et total annuel de chaque dépense. Tout se recalcule ; « Revenir au prévisionnel de départ » annule.
+- **Dépense liée aux ventes** (v200) : une ligne peut valoir un pourcentage du chiffre d'affaires (une commission) ; elle suit le chiffre d'affaires du mois.
+- **Chiffre d'affaires d'équilibre** (v200) : l'app calcule celui qui donne un résultat net de 1 €, toutes les autres hypothèses gardées, et le reprend d'un geste (`pvEquilibre`).
+- **Amortissements non suivis dans l'app** (v200) : ceux d'achats antérieurs, passés par l'expert-comptable, sont comptés dans « Dotations aux amortissements » mais laissés hors de l'écart.
 - Sur téléphone, l'écart et l'année précédente passent sous le nom ; tant que l'exercice n'a rien de réel, la colonne montre l'année précédente.
 
-Le prévisionnel arrive par un lien de corrections (clé `pv`, lue par `pvLire`) et vit dans les données de l'utilisateur (`state.previsionnels`, un par exercice, synchronisé). Le code ne contient aucun montant. Un lien peut désormais être compressé (zlib) : plus court, et refusé si un caractère manque ou a changé (`correctionsDeplier`).
+Le prévisionnel arrive par un lien de corrections (clé `pv`, lue par `pvLire`) et vit dans les données de l'utilisateur (`state.previsionnels`, un par exercice, synchronisé). Le code ne contient aucun montant. Un lien au format 2 (dépenses en pourcentage) est refusé par une version antérieure de l'app, qui les aurait ignorées. Un lien peut désormais être compressé (zlib) : plus court, et refusé si un caractère manque ou a changé (`correctionsDeplier`).
 
 ## Minuteur (v198)
 

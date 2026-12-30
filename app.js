@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v199";
+const APP_VERSION = "v200";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -7532,7 +7532,7 @@ function correctionsDecoder(texte) {
   try {
     const b64 = code.replace(/-/g, "+").replace(/_/g, "/"), bin = atob(b64 + "===".slice((b64.length + 3) % 4));
     const j = JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0))));
-    if (!j || j.v !== 1) return null;
+    if (!j || (j.v !== 1 && j.v !== 2)) return null;   // 2 : prévisionnel avec des dépenses en pourcentage du chiffre d'affaires (v200)
     const str = (x, n) => typeof x === "string" && !!x.trim() && x.length <= n, liste = (x) => (Array.isArray(x) ? x.filter(Array.isArray) : []);
     const k = Array.isArray(j.k) ? j.k.map((c) => (str(c, 80) ? c.trim() : "")) : [];
     return {

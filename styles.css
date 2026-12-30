@@ -1433,6 +1433,7 @@ button.jour-titre:hover { color: #0e7f90; }
 .pv-hyp { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 16px; }
 .pv-hyp .field { margin: 0 0 8px; }
 .pv-act, .pv-hyp .pv-pied { grid-column: 1 / -1; }
+.pv-eq { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .pv-vide { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .pv-zone { cursor: pointer; }
 .pl-chart .pv-zone:hover { opacity: 1; fill: var(--muted); fill-opacity: .08; }
