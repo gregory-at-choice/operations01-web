@@ -39,7 +39,7 @@ const TASK_TYPES = [["tache", "Tâche"], ["jalon", "Jalon"], ["bug", "Anomalie"]
 
 // Version de l'application : affichée dans le menu pour vérifier d'un coup d'œil
 // que l'appareil exécute bien la dernière version publiée.
-const APP_VERSION = "v200";
+const APP_VERSION = "v201";
 
 // ----------------------------- Données -----------------------------
 const STORE_KEY = "operations01";
@@ -2665,7 +2665,7 @@ async function createJournal(m, name, dossier) {
 }
 // Modifier une note déjà consignée : le même éditeur, dans une fenêtre qui ne se ferme pas par mégarde.
 function openJournalEdit(e) {
-  const ov = showModal(`<div class="modal-head"><strong class="grow">Modifier la note</strong><button class="btn ghost small" data-jn-ferme aria-label="Fermer">✕</button></div>
+  const ov = showModal(`<div class="modal-head"><strong class="grow">Modifier la note</strong><button class="btn ghost small" data-jn-imprime>🖨️ Imprimer</button><button class="btn ghost small" data-jn-ferme aria-label="Fermer">✕</button></div>
     ${TexteRiche.editeur("data-jn-modif", TexteRiche.depuisTexte(e.text, e.rich), "", "Note du journal")}
     <div class="inline" style="justify-content:flex-end;margin-top:12px;gap:8px"><button class="btn secondary" data-jn-ferme>Annuler</button><button class="btn" data-jn-garde>Enregistrer</button></div>`);
   ov.querySelector(".modal").classList.add("jn-modale");
@@ -2673,6 +2673,8 @@ function openJournalEdit(e) {
   const quitter = () => { if (JSON.stringify(lu()) === avant || confirm("Abandonner les modifications ?")) closeModal(); };
   ov.addEventListener("click", (ev) => { if (ev.target === ov) { ev.stopImmediatePropagation(); quitter(); } }, true);
   ov.querySelectorAll("[data-jn-ferme]").forEach((b) => b.onclick = quitter);
+  // Ce qui est à l'écran, modifications non enregistrées comprises ; la fenêtre reste ouverte.
+  ov.querySelector("[data-jn-imprime]").onclick = () => { const t = lu(); if (!t.text.trim()) { toast("La note est vide"); return; } imprimerNote(Object.assign({}, e, { text: t.text, rich: !!t.riche })); };
   ov.querySelector("[data-jn-garde]").onclick = () => {
     const t = lu(); if (!t.text.trim()) { toast("La note est vide"); return; }
     // L'entrée est relue dans l'état : une synchronisation a pu la remplacer pendant la saisie.
@@ -2685,14 +2687,15 @@ function openJournalEdit(e) {
 // Une entrée longue (compte rendu de réunion) : première ligne visible, le reste déplié à la demande.
 function journalTextHtml(e) {
   const txt = String(e.text || ""), nl = txt.indexOf("\n");
+  const imp = journalEcrit(e) ? `<button class="btn secondary small jn-print" data-jn-print="${esc(e.id)}">🖨️ Imprimer</button>` : "";   // visible une fois la note dépliée
   if (e.rich) {
     const ls = TexteRiche.depuisTexte(txt, true);
     if (ls.length < 2 || ls.map(TexteRiche.brut).join("\n").length < 240) return `<div class="grow jn-text tr-texte">${TexteRiche.enHtml(ls)}</div>`;
-    return `<div class="grow jn-text"><details class="jn-more jn-suite"><summary class="tr-texte tr-tete-${ls[0].s}">${TexteRiche.ligneHtml(ls[0])}</summary><div class="tr-texte">${TexteRiche.enHtml(ls.slice(1))}</div></details></div>`;
+    return `<div class="grow jn-text"><details class="jn-more jn-suite"><summary class="tr-texte tr-tete-${ls[0].s}">${TexteRiche.ligneHtml(ls[0])}</summary><div class="tr-texte">${TexteRiche.enHtml(ls.slice(1))}</div>${imp}</details></div>`;
   }
   const note = !e.auto && e.type === "note" ? " jn-note" : "";   // les notes écrites à la main sont en 12 pt, comme dans l'éditeur
   if (nl < 0 || txt.length < 240) return `<div class="grow jn-text${note}">${esc(txt)}</div>`;
-  return `<div class="grow jn-text${note}"><details class="jn-more${note ? " jn-suite" : ""}"><summary>${esc(txt.slice(0, nl))}</summary><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div></details></div>`;
+  return `<div class="grow jn-text${note}"><details class="jn-more${note ? " jn-suite" : ""}"><summary>${esc(txt.slice(0, nl))}</summary><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div>${imp}</details></div>`;
 }
 function journalRow(e, deplie) {
   const ref = e.ref && e.ref.kind ? ` data-jn-open="${esc(e.ref.kind)}" data-jn-id="${esc(e.ref.id || "")}"` : "";
@@ -2740,20 +2743,33 @@ function journalTexteLu(e) {
   if (nl > -1 && txt.length >= 240) return `<p class="jl-brut">${esc(txt.slice(0, nl))}</p><div class="md-doc jn-md">${mdToHtml(txt.slice(nl + 1))}</div>`;
   return `<p class="jl-brut">${esc(txt)}${e.ref && e.ref.kind === "doc" && e.ref.url ? ` <a href="${esc(e.ref.url)}" data-md="${esc(mdNomJoint(e))}" target="_blank" rel="noopener">Lire</a>` : ""}</p>`;
 }
-function journalLecture(m, liste) {
-  const comp = m.companyId ? companyName(m.companyId) : "", cle = "journal:" + m.id, dits = [];
+function journalEntreesHtml(liste, dits) {
   let html = "", day = null;
   liste.forEach((e) => {
     const d = journalDay(e.at);
-    if (d !== day) { day = d; html += `<h2 class="jl-jour">${esc(journalLongDay(d))}</h2>`; dits.push(journalLongDay(d) + "."); }
+    if (d !== day) { day = d; html += `<h2 class="jl-jour">${esc(journalLongDay(d))}</h2>`; if (dits) dits.push(journalLongDay(d) + "."); }
     html += `<div class="jl-entree${journalEcrit(e) ? " jl-note" : ""}"><span class="jl-heure">${journalTime(e.at)}</span><span class="jl-ic" aria-hidden="true">${journalIcon(e.type)}</span><div class="jl-corps">${journalTexteLu(e)}</div></div>`;
-    dits.push(e.rich ? TexteRiche.enTexte(e.text, true) : mdToPlain(e.text));
+    if (dits) dits.push(e.rich ? TexteRiche.enTexte(e.text, true) : mdToPlain(e.text));
   });
+  return html;
+}
+// ---- Imprimer (ou enregistrer en PDF) une note, ou le journal tel qu'il est filtré à l'écran ----
+function imprimerNote(e) {
+  const m = findMission(e.missionId), titre = (m && m.title) || "Note", jour = journalDay(e.at);
+  printReport(`choice - Note - ${titre} - ${jour}`, [titre, `${journalLongDay(jour)} à ${journalTime(e.at)}`], `<div class="papier">${journalTexteLu(Object.assign({}, e, { ref: null }))}</div>`);
+}
+function imprimerJournal(m, liste) {
+  const t = JOURNAL_TYPES.find((x) => x[0] === journalFilter);
+  printReport(`choice - Journal de bord - ${m.title || "Projet"}`, [m.title || "Projet", `Journal de bord${t ? ` · ${t[2]}` : ""} · ${liste.length} entrée${liste.length > 1 ? "s" : ""}`], `<div class="papier">${journalEntreesHtml(liste)}</div>`);
+}
+function journalLecture(m, liste) {
+  const comp = m.companyId ? companyName(m.companyId) : "", cle = "journal:" + m.id, dits = [];
+  const html = journalEntreesHtml(liste, dits);
   ttsTexts[cle] = dits.join("\n");
   const joue = tts.playing && tts.kind === "text" && tts.docId === cle;
-  const voix = !ttsAvailable() || !liste.length ? "" : joue ? '<button class="btn secondary small" data-tts-stop>■ Arrêter</button>' : `<button class="btn secondary small" data-tts-text="${esc(cle)}">🔊 Écouter</button>`;
+  const voix = !ttsAvailable() || !liste.length ? "" : joue ? '<button class="btn secondary small" data-tts-stop aria-label="Arrêter la lecture">■<span class="mot-large"> Arrêter</span></button>' : `<button class="btn secondary small" data-tts-text="${esc(cle)}" aria-label="Écouter le journal">🔊<span class="mot-large"> Écouter</span></button>`;
   return `<article class="card jl" aria-label="Journal de bord">
-      <div class="jl-tete"><div class="grow"><h1>${esc(m.title || "Projet")}</h1><div class="muted">${[comp ? esc(comp) : "", esc(statusLabel(m.statusCode)), `${liste.length} entrée${liste.length > 1 ? "s" : ""}`].filter(Boolean).join(" · ")}</div></div>${voix}<button class="btn secondary small" data-jn-fermer aria-label="Fermer le journal">✕</button></div>
+      <div class="jl-tete"><div class="grow"><h1>${esc(m.title || "Projet")}</h1><div class="muted">${[comp ? esc(comp) : "", esc(statusLabel(m.statusCode)), `${liste.length} entrée${liste.length > 1 ? "s" : ""}`].filter(Boolean).join(" · ")}</div></div>${voix}${liste.length ? `<button class="btn secondary small" data-jn-print-tout="${m.id}" aria-label="Imprimer le journal" title="Imprimer">🖨️<span class="mot-large"> Imprimer</span></button>` : ""}<button class="btn secondary small" data-jn-fermer aria-label="Fermer le journal">✕</button></div>
       ${html || `<div class="center-empty">Aucune entrée${journalFilter !== "tous" ? " de ce type" : ""}.</div>`}
       ${liste.length > 6 ? '<div class="jl-fin"><button class="btn secondary" data-jn-fermer>✕ Fermer le journal</button></div>' : ""}</article>`;
 }
@@ -10136,6 +10152,8 @@ function wire() {
   c.querySelectorAll("[data-jn-attach]").forEach((inp) => inp.onchange = () => { const f = inp.files && inp.files[0], m = findMission(inp.dataset.jnAttach); if (!f || !m) return; const r = new FileReader(); r.onload = () => attachJournalDoc(m, f.name, String(r.result || "")); r.readAsText(f); });
   c.querySelectorAll("[data-jn-add]").forEach((b) => b.onclick = () => { const ed = c.querySelector("[data-jn-text]"), at = c.querySelector("[data-jn-at]"); const t = ed ? TexteRiche.versTexte(TexteRiche.lignesDe(ed), true) : { text: "" }; if (!t.text.trim()) { toast("Écris d'abord ta note"); if (ed) ed.focus(); return; } const when = at && at.value ? new Date(at.value).toISOString() : new Date().toISOString(); journalLog(b.dataset.jnAdd, "note", t.text, null, { manual: true, at: when, rich: t.riche }); saveJournalDraft(b.dataset.jnAdd, "", ""); save(); render(); toast("Consigné ✓"); });
   c.querySelectorAll("[data-jn-del]").forEach((b) => b.onclick = () => { const i = (state.journalEntries || []).findIndex((e) => e.id === b.dataset.jnDel); if (i < 0) return; if (!confirm("Retirer cette entrée du journal ?")) return; const e = state.journalEntries.splice(i, 1)[0]; scheduleJournalWrite(e.missionId); save(); render(); });
+  c.querySelectorAll("[data-jn-print]").forEach((b) => b.onclick = () => { const e = (state.journalEntries || []).find((x) => x.id === b.dataset.jnPrint); if (e) imprimerNote(e); });
+  c.querySelectorAll("[data-jn-print-tout]").forEach((b) => b.onclick = () => { const m = findMission(b.dataset.jnPrintTout); if (m) imprimerJournal(m, journalEntries(m.id).filter((e) => journalFilter === "tous" || e.type === journalFilter)); });
   c.querySelectorAll("[data-jn-edit]").forEach((b) => b.onclick = () => { const e = (state.journalEntries || []).find((x) => x.id === b.dataset.jnEdit); if (e) openJournalEdit(e); });
   c.querySelectorAll("[data-jn-open]").forEach((r) => r.onclick = (ev) => { if (ev.target.closest("button, a, summary, details")) return; const k = r.dataset.jnOpen, id = r.dataset.jnId; if (k === "task" && state.tasks.some((t) => t.id === id)) openTask(id); else if (k === "action" && state.actions.some((a) => a.id === id)) openDetail("actions", id); else if (k === "recording" && (state.recordings || []).some((r) => r.id === id)) openDetail("reunions", id); else if (k === "doc" && id) ouvrirMd({ id }); else if (k === "event") go("atraiter"); });
   c.querySelectorAll("[data-goto-gestion]").forEach((r) => r.onclick = () => { projectTab = "gestion"; render(); });
@@ -10790,7 +10808,9 @@ const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 210" 
 function reportHeader(subtitle) {
   const d = new Date().toLocaleDateString("fr-FR", { day: "2-digit", month: "long", year: "numeric" });
   // « Suivi du temps · Projet » : le rapport sur la première ligne, le complément (projet, période) sur la seconde.
-  const i = String(subtitle || "").indexOf(" · "), t1 = i > -1 ? subtitle.slice(0, i) : subtitle, t2 = i > -1 ? subtitle.slice(i + 3) : "";
+  // Un tableau [titre, complément] est repris tel quel : un nom de projet peut contenir « · ».
+  const i = Array.isArray(subtitle) ? -1 : String(subtitle || "").indexOf(" · ");
+  const [t1, t2] = Array.isArray(subtitle) ? subtitle : i > -1 ? [subtitle.slice(0, i), subtitle.slice(i + 3)] : [subtitle, ""];
   return `<div class="rep-head"><div>${LOGO_SVG}</div>
     <div style="flex:1"></div>
     <div style="text-align:right"><div class="rep-title">${esc(t1)}</div>${t2 ? `<div class="rep-title2">${esc(t2)}</div>` : ""}<div class="rep-date">Édité le ${d} · choice</div></div></div>`;

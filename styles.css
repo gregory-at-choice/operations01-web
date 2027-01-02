@@ -1330,9 +1330,9 @@ button.jour-titre:hover { color: #0e7f90; }
 .jl-ic { line-height: 24px; font-size: 14px; }
 .jl-brut { margin: 0; white-space: pre-wrap; line-height: 24px; }
 .jl-corps a { color: #0e7f90; }
-.jl .md-doc.jn-md { font-family: inherit; font-size: inherit; line-height: 1.5; padding: 6px 0 0; }
-.jl .md-doc.jn-md :is(h1, h2, h3, h4) { font-size: 12pt; margin: 12px 0 4px; }
-.jl .md-doc.jn-md p { margin: 0 0 8px; }
+.jl .md-doc.jn-md, .papier .md-doc.jn-md { font-family: inherit; font-size: inherit; line-height: 1.5; padding: 6px 0 0; }
+:is(.jl, .papier) .md-doc.jn-md :is(h1, h2, h3, h4) { font-size: 12pt; margin: 12px 0 4px; }
+:is(.jl, .papier) .md-doc.jn-md p { margin: 0 0 8px; }
 .jl-fin { display: flex; justify-content: center; margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--line); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .jl-corps a { color: #5fd6e8; } }
 :root[data-theme="dark"] .jl-corps a { color: #5fd6e8; }
@@ -1453,3 +1453,22 @@ button.jour-titre:hover { color: #0e7f90; }
   .pv .pl-chart { padding: 10px 6px 8px; }
   .pv .kpi-grid { grid-template-columns: 1fr 1fr; }
 }
+
+/* v201 : imprimer une note, un journal ou un .md ouvert */
+.jn-print { display: inline-flex; margin-top: 10px; font-family: inherit; }
+#printArea { --text: #111; --muted: #555; --line: #ccc; --card: #fff; }   /* toujours clair, même si l'app est en sombre */
+#printArea a { color: #111; }
+.papier { color: #111; font-size: 12pt; line-height: 1.5; overflow-wrap: anywhere; }
+.papier.md-doc h1 { font-size: 16pt; } .papier.md-doc h2 { font-size: 14pt; } .papier.md-doc :is(h3, h4) { font-size: 12pt; }
+.papier [data-md] { display: none; }   /* « Lire » n'a pas de sens sur papier */
+.papier .jl-jour:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+/* En bloc et non en grille : une longue note se poursuit ainsi d'une page à l'autre dans tous les navigateurs. */
+.papier .jl-entree, .papier .jl-entree.jl-note { display: block; position: relative; padding-left: 78px; }
+.papier .jl-heure { position: absolute; left: 0; } .papier .jl-ic { position: absolute; left: 46px; }
+@media print {
+  .modal-overlay, .mdf, .toast { display: none !important; }
+  .mdf-ouverte, .mdf-ouverte body { overflow: visible !important; }
+  .papier :is(h1, h2, h3, h4) { break-after: avoid; page-break-after: avoid; }
+  .papier :is(p, li) { orphans: 2; widows: 2; }
+}
+@media (max-width: 720px) { .mot-large { display: none; } }

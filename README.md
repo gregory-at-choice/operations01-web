@@ -859,6 +859,13 @@ accepte un fichier `.md` ou `.txt` (dossier projet, compte rendu, cahier des cha
 document de l'app (rubrique Documents, lisible et lu à voix haute), et le journal garde une entrée
 « Document joint : « titre » » qui l'ouvre d'un clic ; le `.md` du journal porte le lien Drive.
 
+**Imprimer une note ouverte (v201).** « 🖨️ Imprimer » est proposé partout où une note s'ouvre : fenêtre de
+modification (✎), note longue dépliée (journal du projet ou journal du jour), journal en lecture (« Lire »,
+filtre compris) et feuille d'un `.md`. La page imprimée porte le logo, le projet, le jour et l'heure de la note,
+puis le texte avec sa mise en forme, toujours en noir sur blanc. Depuis la fenêtre de modification, c'est le
+texte à l'écran qui s'imprime, même pas encore enregistré. La fenêtre d'impression de l'appareil permet aussi
+d'en faire un PDF. Code : `imprimerNote`, `imprimerJournal`, `mdImprimer`, mise en page `.papier` dans `styles.css`.
+
 ## Correspondances : un fichier par interlocuteur sur le Drive, réponses étayées
 
 Le dossier **Correspondances/** du Drive (racine de « Mon Drive ») contient **un `.md` par

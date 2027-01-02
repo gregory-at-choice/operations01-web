@@ -80,7 +80,8 @@ function mdPeindre(y) {
   ov.innerHTML = `<section class="mdf-page" role="dialog" aria-modal="true" aria-label="${esc(mdTitre(f.nom))}">
       <header class="mdf-tete">${mdPile.length > 1 ? '<button type="button" class="btn ghost small mdf-rond" data-mdf-retour aria-label="Document précédent">‹</button>' : ""}
         <div class="mdf-titre">${esc(mdTitre(f.nom))}</div><span data-mdf-voix></span>
-        ${f.url ? `<a class="btn ghost small" data-drive href="${esc(f.url)}" target="_blank" rel="noopener">↗ Drive</a>` : ""}
+        ${f.url ? `<a class="btn ghost small" data-drive href="${esc(f.url)}" target="_blank" rel="noopener" aria-label="Ouvrir dans Google Drive">↗<span class="mot-large"> Drive</span></a>` : ""}
+        ${f.etat === "ok" && f.texte.trim() ? '<button type="button" class="btn ghost small" data-mdf-imprimer aria-label="Imprimer" title="Imprimer">🖨️<span class="mot-large"> Imprimer</span></button>' : ""}
         <button type="button" class="btn secondary small mdf-rond" data-mdf-fermer aria-label="Fermer">✕</button></header>
       <div class="mdf-corps" tabindex="-1">${mdCorps(f)}</div></section>`;
   mdVoix();
@@ -93,6 +94,9 @@ function mdFermer() {
   const r = mdRetour; mdRetour = null; if (r && r.isConnected && r.focus) r.focus({ preventScroll: true });
 }
 function mdPrecedent() { if (mdPile.length < 2) { mdFermer(); return; } mdPile.pop(); mdTaire(); mdPeindre(mdActuel().y); }
+
+// Le document affiché, sur papier ou en PDF (choix fait dans la fenêtre d'impression de l'appareil).
+function mdImprimer(f) { const t = mdTitre(f.nom); printReport("choice - " + t, [t], `<div class="md-doc md-print papier">${mdToHtml(f.texte)}</div>`); }
 
 // ---- Lecture à voix haute du document affiché ----
 const mdParle = () => tts.playing && tts.kind === "text" && tts.docId === MD_VOIX;
@@ -110,6 +114,7 @@ document.addEventListener("click", (ev) => {
   if (ov) {
     if (t === ov || t.closest("[data-mdf-fermer]")) { mdFermer(); return; }
     if (t.closest("[data-mdf-retour]")) { mdPrecedent(); return; }
+    if (t.closest("[data-mdf-imprimer]")) { mdImprimer(mdActuel()); return; }
     if (t.closest("[data-mdf-encore]")) { mdCharger(mdActuel()); mdPeindre(0); return; }
     if (t.closest("[data-mdf-autoriser]")) { apercuAutoriser(); return; }
     const v = t.closest("[data-mdf-lire]");
